@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ink drift</title>
+<meta name="claude:search" content="A full-screen interactive animation that floats forward through wet black ink bleeding into jewel colors: sapphire, turquoise, emerald, gold, ruby and amethyst, like fountain pen ink separating on damp paper. Microscopic creatures drift, spiral and wobble through it. The ink churns in slow currents. Dragging a finger pushes the ink and makes the creatures jiggle and light up. Procedural WebGL scene, ink chromatography, liquid light show.">
+<style>
+html,body{height:100%}
+body{margin:0;background:#12051a;color:#fff3dc;color-scheme:dark;overflow:hidden;font:400 17px/1.4 "Avenir Next",Avenir,"Segoe UI",sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+p{position:fixed;left:16px;right:16px;bottom:max(36px,env(safe-area-inset-bottom));margin:0;text-align:center;pointer-events:none;text-shadow:0 0 14px #12051a,0 0 5px #12051a;transition:opacity 1.6s}
+p.gone{opacity:0}
+</style>
+</head>
+<body>
+<canvas id="ink" aria-label="Drifting through wet, bleeding jewel-toned ink full of microscopic life"></canvas>
+<p id="hint">Drag a finger through the ink</p>
+
+<script>
+{
+/* ---- Things to play with ---- */
+const TUNE = {
+  speed: .13,       // how fast you move forward
+  surge: .45,       // how much that speed swells and sags (0 = steady)
+  life: 460,        // number of creatures
+  specks: 1700,     // bacteria and drifting bits
+  goo: 20,          // number of gel blobs
+  water: .68,       // ink brightness
+  roil: 1,          // how hard the currents churn the ink
+  carry: .7,        // how much those currents carry the creatures
+  vignette: 1,      // how dark the ink gets toward the edges (0 = none, 1 = black corners)
+  bands: 6.5,       // how many pools of ink
+  flow: .055,       // how fast the dyes creep outward
+  bend: .4,         // how strongly the gel distorts what's behind it
+  euglena: .09,     // share of the creatures that are euglena
+  scudEvery: 0,     // seconds between scud visits, roughly (0 = never)
+  juice: 1,         // squash, stretch and wobble of every body
+  pep: 1,           // how energetically they swim
+  fingerGoo: 0,     // gel that follows your finger (0 = none, 1 = lots)
+  reach: 85,        // touch radius, px
+  flare: 1.5        // brightness when touched
+};
+
+const cv = document.getElementById('ink'), hint = document.getElementById('hint');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const gl = cv.getContext('webgl2', {alpha:false, antialias:false, powerPreference:'high-performance'});
+if (!gl) hint.textContent = 'This one needs WebGL 2, which is not available in this browser.';
+else {
+const deep = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
+
+const program = (vs, fs) => {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+    const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n);
+  }
+  return {p, u};
+};
+const NOISE = `
+float hash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
+`;
+const FULL = `layout(location=0) in vec2 q; out vec2 uv; void main(){ uv=q*.5+.5; gl_Position=vec4(q,0.,1.); }`;
+
+/* 0. Currents: a small moving map of where the ink has been carried. It is pushed along by slow
+   rolling eddies and by the finger, folds over itself, and gradually relaxes. */
+const churn = program(FULL, NOISE + `
+in vec2 uv; out vec4 o; uniform sampler2D was; uniform vec2 size; uniform float t,dt,roil; uniform vec4 fing[4];
+float psi(vec2 p){
+  return .050*sin(p.x*2.3+.9*sin(p.y*1.7+t*.23)+t*.19)*cos(p.y*2.0-t*.15+.8*sin(p.x*1.4-t*.17))
+        +.018*sin(p.x*5.1-t*.31+1.1*sin(p.y*3.3+t*.27))*cos(p.y*4.7+t*.25)
+        +.011*(noise(p*7.+vec2(t*.21,-t*.17))+noise(p*7.3-vec2(t*.19,-t*.23)));
+}
+void main(){
+  float u=sqrt(size.x*size.y); vec2 p=(uv-.5)*size/u; float e=.012;
+  vec2 v=vec2(psi(p+vec2(0.,e))-psi(p-vec2(0.,e)),psi(p-vec2(e,0.))-psi(p+vec2(e,0.)))/(2.*e)*roil;
+  vec2 push=texture(was,uv).zw;
+  vec4 s=texture(was,uv-(v+push)*dt*u/size);
+  vec2 m=s.zw*exp(-dt*.75);
+  for(int i=0;i<4;i++){ vec2 d=p-(fing[i].xy/size-.5)*size/u; float w=exp(-dot(d,d)/.012);
+    m=mix(m,fing[i].zw/u*.42,min(1.,w*dt*11.)*step(.5,length(fing[i].zw))); }
+  o=vec4((s.xy-(v+m)*dt)*exp(-dt*.17),m);
+}`);
+
+/* 1. Wet ink: black pools whose dyes separate into jewel colors as they bleed */
+const JEWEL = `
+vec3 jewel(float i){
+  int k=int(mod(i,8.));
+  return k==0?vec3(.72,.01,.10):k==1?vec3(.02,.15,.80):k==2?vec3(.98,.17,.04):k==3?vec3(.36,.03,.66):
+         k==4?vec3(.00,.52,.26):k==5?vec3(.80,.02,.42):k==6?vec3(.00,.50,.60):vec3(.42,.06,.92);
+}
+/* creatures get gold where the ink has violet */
+vec3 gem(float i){ return mod(i,8.)>6.5 ? vec3(1.,.66,.08) : jewel(i); }
+`;
+const murk = program(FULL, NOISE + JEWEL + `
+in vec2 uv; out vec4 o; uniform vec2 size,eye; uniform float t,trip; uniform sampler2D flow;
+float bump(float x,float at,float w){ x=(x-at)/w; return exp(-x*x); }
+void main(){
+  vec2 p=(uv*size-eye)/sqrt(size.x*size.y)+texture(flow,uv).xy;
+  float r=length(p), a=.35*sin(r*2.6-t*.11)+.2*sin(t*.07);
+  p=mat2(cos(a),sin(a),-sin(a),cos(a))*p;
+  float f=0., fine=0.;
+  for(int i=0;i<3;i++){
+    float k=fract(trip*.22+float(i)/3.), z=exp2((1.-k)*3.2), wt=(.5-.5*cos(k*6.28318))*.6667;
+    vec2 g=p*z*.85+float(i)*17.3;
+    g+=(vec2(noise(g*.9+t*.05),noise(g*.9+31.-t*.045))-.5)*1.9;
+    f+=noise(g)*wt;
+    vec2 h=g*4.3+f*5.;                                              // wicking: edges creep into the paper's grain
+    fine+=((noise(h)-.5)*.62+(noise(h*2.7+3.)-.5)*.38)*wt;
+  }
+  float v=f*${TUNE.bands.toFixed(2)}+fine*.62-t*${TUNE.flow.toFixed(3)}+40., x=fract(v);
+  /* each dye creeps on its own: where it shows and how far it ran both wander */
+  vec2 q=p*1.7+fine*.5;
+  float n1=noise(q+3.+t*.03), n2=noise(q*1.2+19.-t*.03), n3=noise(q*1.4+41.+t*.02), n4=noise(q*1.1+67.-t*.02);
+  float body=smoothstep(.10,.42,x)*(1.-smoothstep(.72,.98,x));
+  vec3 c=vec3(.005,.006,.020);
+  c+=vec3(.030,.032,.26)*body;                                                       // blue-black wash
+  c+=vec3(.00,.15,.95)*bump(x+(n1-.5)*.22,.50,.12)*smoothstep(.22,.70,n2)*1.05;      // sapphire
+  c+=vec3(.00,.52,.62)*bump(x+(n2-.5)*.20,.62,.060)*smoothstep(.30,.72,n1);          // turquoise
+  c+=vec3(.00,.42,.17)*bump(x+(n3-.5)*.18,.675,.042)*smoothstep(.36,.66,n4)*1.15;         // emerald
+  c+=vec3(1.,.50,.07)*bump(x+(n1-.5)*.12,.735,.022)*smoothstep(.30,.60,n3)*1.05;      // gold, a hair-thin tide line
+  c+=vec3(.90,.03,.24)*bump(x+(n4-.5)*.16,.775,.036)*smoothstep(.36,.72,n3)*.90;     // ruby
+  c+=vec3(.36,.02,.58)*bump(x+(n3-.5)*.20,.850,.070)*smoothstep(.25,.65,n4)*.85;     // amethyst
+  float bleed=smoothstep(.40,.62,x)*(1.-smoothstep(.84,.97,x));
+  c*=.80+.40*noise(p*5.+fine*3.)+fine*1.1;                                           // pigment settles unevenly
+  /* wet sheen: the surface catches light along the swelling of each pool */
+  vec2 n=vec2(dFdx(v),dFdy(v))*min(size.x,size.y)*.012;
+  float lit=dot(normalize(vec3(-n,1.)),normalize(vec3(-.45,.70,.55)));
+  c+=mix(vec3(.10,.15,.40),vec3(.45,.42,.62),bleed)*pow(max(lit,0.),12.)*.30;
+  float vg=smoothstep(1.08,.12,length((uv-.5)*2.)*.94);
+  c*=mix(1.,vg,${TUNE.vignette.toFixed(3)});                                          // vignette, on the ink only
+  o=vec4(max(c,0.)*${TUNE.water.toFixed(3)},1.);
+}`);
+
+/* 2. The life */
+const beasts = program(`
+layout(location=0) in vec2 q; layout(location=1) in vec4 a; layout(location=2) in vec4 b; layout(location=3) in vec3 c;
+uniform vec2 size; out vec2 pq; flat out vec4 w; flat out vec3 k;
+void main(){
+  float s=sin(a.w),d=cos(a.w); pq=q*1.3; w=b; k=c;
+  vec2 e=a.xy+mat2(d,s,-s,d)*q*a.z*1.3;
+  gl_Position=vec4(e/size*2.-1.,0.,1.);
+}`, NOISE + JEWEL + `
+in vec2 pq; flat in vec4 w; flat in vec3 k; out vec4 o; uniform float t,flare,juice;
+float S;
+float in_(float d){ return smoothstep(1.+S,1.-S,d); }
+float ring(float d,float at,float wd){ wd+=S*.5; float x=(d-at)/wd; return exp(-x*x)*.06/(.06+S*.25); }
+void main(){
+  int kind=int(w.x+.5); float hue=w.y, ph=w.z, e=w.w, blur=k.x, fade=k.y;
+  S=.035+blur*.42; float fine=1.-smoothstep(.0,.55,blur);
+  float own=floor(fract(ph*3.17)*8.);
+  #define LIT(i) (gem(i)*1.2+vec3(.13))
+  vec3 green=LIT(own), gold=LIT(own+3.), aqua=LIT(own+5.), pale=mix(vec3(1.,.93,.84),LIT(own+2.),.42), rust=LIT(own+1.);
+  vec3 c=vec3(0.); float A=0.;
+  /* jelly: every body breathes, stretches while keeping its volume, and ripples */
+  float J=k.z*juice, tm=t*(.8+.5*fract(ph*2.7));
+  float firm=kind==3?.35:kind==8?.15:kind==5?.25:1.;
+  float st=exp(clamp((.075*sin(tm*1.9+ph)*juice+J*.34)*firm,-.4,.4));
+  vec2 p=vec2(pq.x/st,pq.y*st);
+  if(kind>0) p+=(.022*juice+abs(J)*.09)*firm*vec2(sin(p.y*5.+tm*2.6+ph),sin(p.x*5.5-tm*2.2+ph*2.));
+  float r0=length(p);
+  if(kind==0){                                        // specks
+    float d=length(p*vec2(1.,1.+hue*2.5));
+    float m=exp(-d*d*5.)*(1.-smoothstep(.7,1.,r0));
+    c=mix(green,pale,hue)*m*.8; A=m*.15;
+  } else if(kind==1){                                 // paramecium
+    vec2 q=p; q.y+=(.05+.06*(q.x-.9)*(q.x-.9)*.5)*sin(q.x*3.4+tm*3.2+ph);
+    float d=length(vec2(q.x/.84,q.y/(.33*(1.+.28*q.x))));
+    float m=in_(d);
+    vec3 tone=mix(aqua,pale,hue);
+    c=tone*(m*.16+ring(d,.95,.06)*.75);
+    /* cilia: each hair bends as it strokes, and the strokes travel down the body in waves */
+    float ang=atan(q.y/(.33*(1.+.28*q.x)),q.x/.84);
+    float hh=length(q)*(1.-1./max(d,.001))/.095;
+    if(hh>-.15 && hh<1.){
+      float up=max(hh,0.), beat=sin(ang*4.-tm*6.5+ph);
+      float root=ang-up*up*(.10*beat+.07*sin(ang))-up*.05*beat;
+      float hair=abs(fract(root*88./6.28318)-.5)*2.;
+      float wide=mix(.30,.08,up)+blur*.6;
+      vec3 silk=mix(tone,mix(pale,aqua,.5+.5*sin(ang*2.-tm*1.2)),.55);
+      c+=silk*smoothstep(wide+.34,wide*.4,hair)*(1.-up)*(.60+.40*beat)*.8*mix(.3,1.,fine);
+    }
+    c+=mix(gold,green,hue)*m*smoothstep(.55,.8,noise(q*13.+vec2(sin(tm*.7+q.y*6.)*1.6,cos(tm*.6+q.x*4.)*1.6+ph)))*.5*fine;
+    vec2 n=(q-vec2(.02,.03))/vec2(.2,.12); c+=pale*exp(-dot(n,n)*1.6)*.5;
+    for(int i=0;i<2;i++){ float s=float(i)*2.-1.; float cy=fract(t*.24+ph+s*.25), R=.03+.085*smoothstep(0.,.82,cy)*(1.-smoothstep(.86,.98,cy));
+      c+=aqua*ring(length(q-vec2(s*.48,.02))/R,.85,.22)*.5*fine; }
+    A=m*.34;
+  } else if(kind==2){                                 // volvox: a turning globe of cells
+    float d=r0/.86, m=in_(d); float z=sqrt(max(0.,1.-d*d));
+    vec3 n=vec3(p/.86,z); float a1=t*.55+ph, s1=sin(a1), c1=cos(a1);
+    float dots=0.;
+    for(int i=0;i<2;i++){ vec3 g=n; if(i==1) g.z=-g.z;
+      g=vec3(g.x*c1+g.z*s1,g.y,g.z*c1-g.x*s1);
+      dots+=(.65+.55*sin(g.x*4.+g.y*3.-tm*2.4))*smoothstep(.42,.08,length(fract(g*5.5+.5)-.5))*(i==0?1.:.35); }
+    c=green*(m*.10+ring(d,.96,.05)*.55+m*dots*.75*(.35+.65*fine));
+    for(int i=0;i<4;i++){ float f=float(i)*1.7+ph+tm*.22; vec3 h=vec3(cos(f),sin(f*1.9)*.8,sin(f))*.46;
+      h=vec3(h.x*c1-h.z*s1,h.y,h.z*c1+h.x*s1); float D=length(p-h.xy)/(.15+.03*sin(tm*1.8+float(i)*2.));
+      c+=mix(green,gold,.3)*(in_(D)*.35+ring(D,.9,.14)*.4)*(.65+h.z); }
+    A=m*.30;
+  } else if(kind==3){                                 // diatom: ribbed glass boat
+    float W=.23*pow(max(0.,1.-p.x*p.x/.81),.65)+.001;
+    float d=max(abs(p.y)/W,abs(p.x)/.9), m=in_(d)*step(abs(p.x),.9);
+    vec3 tone=mix(gold,rust,hue*.35);
+    c=tone*(m*.20+ring(d,.93,.10)*m*.75);
+    c+=pale*m*pow(.5+.5*sin(p.x*70.),3.)*smoothstep(.12,.3,d)*.38*fine;
+    c+=pale*m*exp(-pow(p.y*55.,2.))*.4*fine;
+    c+=tone*m*exp(-pow((abs(p.x)-.36-.10*sin(tm*1.1))*5.5,2.))*.5;
+    c+=pale*m*exp(-pow((p.x-1.1*sin(tm*.8+ph))*9.,2.))*.35;
+    A=m*.42;
+  } else if(kind==4){                                 // amoeba: slow gloop with things inside
+    float a=atan(p.y,p.x);
+    float R=.56+.12*sin(a*2.+tm*.9+ph)+.10*sin(a*3.-tm*.75+ph*2.)+.06*sin(a*5.+tm*1.3);
+    /* now and then it nearly pulls itself in two, then snaps back */
+    float sep=.60*smoothstep(.25,.95,sin(tm*.38+ph)), lobe=.5*R*R;
+    vec2 u1=p-vec2(sep,0.), u2=p+vec2(sep*.92,0.);
+    float d=inversesqrt(lobe/(dot(u1,u1)+.0004)+lobe*.85/(dot(u2,u2)+.0004)+1e-5), m=in_(d);
+    vec3 tone=mix(pale,aqua,hue*.7);
+    c=tone*(m*.10+m*pow(min(d,1.),4.)*.28+ring(d,.96,.05)*.55);
+    vec2 fl=p*7.+vec2(sin(tm*.8+p.y*3.),cos(tm*.7+p.x*3.))*1.8+ph;
+    c+=mix(gold,green,.35)*in_(d*1.2)*smoothstep(.6,.82,noise(fl*1.5))*.6*fine;
+    vec2 nu=vec2(p.x<0.?p.x+sep*.92:p.x-sep,p.y)-.10*vec2(sin(tm*.7+ph),cos(tm*.6))*(1.-sep); float D=length(nu)/(.16+.015*sin(tm*2.3));
+    c+=mix(aqua,gold,hue)*(in_(D)*.32+ring(D,.92,.12)*.35+exp(-D*D*12.)*.5);
+    float V=length(p+.27*vec2(cos(t*.2+ph),sin(t*.23)))/(.02+.10*smoothstep(0.,.8,fract(t*.19+ph))*(1.-smoothstep(.85,.98,fract(t*.19+ph))));
+    c+=pale*ring(V,.9,.16)*.45;
+    A=m*.36;
+  } else if(kind==5){                                 // spirogyra: a strand with a green helix
+    float y=p.y-.15*sin(p.x*2.6-tm*1.5+ph)-.06*sin(p.x*5.7-tm*2.3), W=.085+.010*sin(p.x*9.-tm*3.);
+    float d=abs(y)/W, end=smoothstep(.98,.90,abs(p.x)), m=in_(d)*end;
+    c=pale*(m*.07+ring(d,.93,.12)*end*.36);
+    float cell=abs(fract(p.x*3.5+.5)-.5)/3.5; c+=pale*m*exp(-pow(cell*70.,2.))*.4*fine;
+    float hx=abs(y-W*.72*sin(p.x*34.+ph-tm*1.6)); c+=green*m*exp(-pow(hx*(52.-30.*blur),2.))*.95;
+    float h2=abs(y+W*.72*sin(p.x*34.+ph-tm*1.6)); c+=green*m*exp(-pow(h2*60.,2.))*.35*fine;
+    A=m*.30;
+  } else if(kind==6){                                 // closterium: green crescent
+    float fx=.40+.24*sin(tm*1.5+ph), y=p.y-fx*p.x*p.x+fx*.4, W=.17*pow(max(0.,1.-p.x*p.x/.85),.8)+.001;
+    float d=max(abs(y)/W,abs(p.x)/.92), m=in_(d)*step(abs(p.x),.92);
+    c=green*(m*.34*smoothstep(.02,.13,abs(p.x))+ring(d,.93,.10)*m*.45);
+    c+=mix(green,pale,.5)*m*exp(-pow((abs(y)-W*.4)*60.,2.))*.4*fine;
+    c+=pale*m*exp(-pow(p.x*13.,2.))*.35;
+    c+=gold*m*smoothstep(.72,.9,noise(vec2(p.x*16.-tm*1.8*sign(p.y),p.y*22.+ph)))*.6*fine;
+    A=m*.42;
+  } else if(kind==8){                                 // scud: glassy freshwater shrimp, seen from the side
+    float curl=hue, R=1./mix(.62,1.75,curl);           // hue carries how tightly it is curled
+    vec2 v=p-vec2(0.,.12+.14*curl-R); float u=atan(v.x,v.y)*R/.84, y=length(v)-R;
+    float W=.150*pow(max(0.,1.-u*u),.40)*(.70+.42*smoothstep(-1.,.35,u)-.16*smoothstep(.45,1.,u))+.001;
+    float d=abs(y)/W, on=step(abs(u),1.), m=in_(d)*on;
+    vec3 shell=mix(vec3(.50,.62,.30),vec3(.88,.86,.60),clamp(.5+.5*y/W,0.,1.));
+    float pl=fract(u*6.5-y*2.2), seam=smoothstep(.80,1.,pl)*(1.-smoothstep(.97,1.,pl)*.6);
+    c=shell*(m*.09+m*pow(min(d,1.),3.)*.20+ring(d,.95,.06)*on*.50+m*seam*.34*fine);
+    /* dark gut pulsing along the back, soft amber organs under it */
+    float gy=y/W-.18, food=.55+.45*sin(u*11.-t*2.2);
+    c+=vec3(.62,.36,.10)*m*exp(-gy*gy*22.)*smoothstep(.86,.55,abs(u))*(.35+.45*food);
+    c+=gold*m*smoothstep(.52,.82,noise(vec2(u*9.+t*.1,y*24.)))*smoothstep(.75,.2,abs(u-.15))*.30;
+    c+=vec3(.95,1.,.80)*m*exp(-pow((y/W-.62)*8.,2.))*.24;
+    /* walking legs trail back; swimmerets behind them blur with speed */
+    float dn=(-y-W*.86)/mix(.25,.30,smoothstep(-.5,.3,u));
+    if(dn>0. && dn<1. && abs(u)<.80){
+      float rear=1.-smoothstep(-.22,-.12,u);
+      float lu=u+dn*dn*.16+dn*mix(.018*sin(t*2.6+floor(u*9.)*1.7),.10*sin(t*12.+u*8.),rear);
+      float leg=abs(fract(lu*mix(6.,11.,rear)+.25)-.5)*2.;
+      float knee=.75+.5*exp(-pow((dn-.48)*9.,2.));
+      c+=shell*smoothstep(.26+blur*.6,.05,leg+dn*.10)*(1.-dn)*mix(.55,.62+.22*sin(t*12.+u*8.),rear)*knee;
+    }
+    if(u>.90 && u<1.55){ float q=u-.90, f1=(1.-smoothstep(.2,.62,q));
+      c+=shell*f1*(exp(-pow((y-.02-q*.42+q*q*.55-.03*q*sin(t*2.))*75.,2.))+.8*exp(-pow((y+.01+q*q*.35+.04*q*sin(t*1.7))*75.,2.)))*.5; }
+    if(u<-.90 && u>-1.18){ float q=-.90-u, f1=1.-smoothstep(.05,.27,q);
+      c+=shell*f1*(exp(-pow((y-q*.22)*55.,2.))+exp(-pow((y+q*.30)*55.,2.)))*.42; }
+    vec2 ey=vec2((u-.80)*.84,(y-.018)*.8); float E=length(ey)/.026;
+    c=mix(c,vec3(.03,.015,.01),smoothstep(1.3,.6,E)*.92);
+    A=m*(.24+.10*food);
+  } else if(kind==9){                                 // euglena: spins on its axis, red eyespot, one whip
+    float sp=t*(1.6+1.6*fract(ph*5.3))+ph;                              // same clock as its spiral path
+    vec2 q=vec2(p.x,p.y*(ph<3.1416?1.:-1.)); q.y+=.17*p.x*p.x-.04;   // half are mirrored
+    float u=(q.x+.12)/.72;
+    float W=.165*pow(max(0.,1.-u*u),.55)*(1.+.30*u)*mix(.45,1.,smoothstep(-1.,-.35,u))*(1.+.13*sin(u*4.-tm*1.7))+.001;
+    float yy=clamp(q.y/W,-1.,1.), turn=asin(yy), d=abs(q.y)/W, on=step(abs(u),1.), m=in_(d)*on;
+    c=green*(m*.20+ring(d,.93,.09)*on*.62);
+    c+=green*m*smoothstep(.46,.72,noise(vec2(q.x*17.,(turn-sp)*2.6+ph*3.)))*.62*(.4+.6*fine);
+    c+=pale*m*pow(.5+.5*sin(turn*7.-sp*7.+q.x*26.),8.)*.26*fine;                 // spiral ribs
+    vec2 nu=(q-vec2(-.22,0.))/vec2(.085,.07); c+=pale*m*exp(-dot(nu,nu))*.38;
+    vec2 ey=(q-vec2(.37,.085*sin(sp)))/.043; float near_=.45+.55*smoothstep(-.4,.6,cos(sp));
+    float E=exp(-dot(ey,ey)); c=mix(c,vec3(1.,.13,.05)*1.25,min(1.,E*1.3)*near_*m);
+    c+=vec3(1.,.16,.06)*exp(-dot(ey,ey)*.16)*.22*near_*m;
+    float fq=q.x-.58;                                                            // the whip that pulls it
+    if(fq>0. && fq<.62){ float wv=.17*fq*sin(fq*17.-t*15.+ph)+.05*sin(sp)*fq;
+      c+=mix(green,pale,.7)*exp(-pow((q.y-wv)*(80.-45.*blur),2.))*(1.-smoothstep(.30,.62,fq))*.62*mix(.4,1.,fine); }
+    A=m*.38;
+  } else {                                            // air bubble
+    float d=r0/.8, m=in_(d);
+    c=pale*(ring(d,.93,.06)*.5+m*pow(min(d,1.),7.)*.25);
+    vec2 g=p-vec2(-.27,.32); c+=vec3(1.)*exp(-dot(g,g)*(70.-50.*blur))*.8;
+    A=m*.08;
+  }
+  if(kind>0){ c*=1.+e*flare*1.25; float h=max(0.,1.-r0); c+=mix(green,aqua,hue)*h*h*e*flare*.42; }
+  else c*=1.+e*flare*3.;
+  if(kind>0) A=min(.86,A*2.3);                       // near-opaque dark bodies stand clear of the ink
+  o=vec4(c*1.25,A)*fade;
+}`);
+
+/* 3. Gel: soft blobs pile up into one field, so neighbours merge */
+const gel = program(`
+layout(location=0) in vec2 q; layout(location=1) in vec4 a; uniform vec2 size; out vec2 p; flat out float g;
+void main(){ p=q; g=a.w; gl_Position=vec4((a.xy+q*a.z)/size*2.-1.,0.,1.); }`,
+`in vec2 p; flat in float g; out vec4 o; void main(){ float d=max(0.,1.-dot(p,p)); o=vec4(d*d*d*g); }`);
+
+/* 4. Look at the pond through the gel */
+const lens = program(FULL, NOISE + `
+in vec2 uv; out vec4 o; uniform sampler2D scene,field; uniform vec2 size; uniform float t,bend; uniform vec4 rings[6];
+float F(vec2 u){ return texture(field,u).r; }
+void main(){
+  float u=sqrt(size.x*size.y); vec2 px=uv*size;
+  vec2 wob=vec2(noise(px/u*5.+t*.16),noise(px/u*5.+7.-t*.13))-.5;
+  vec2 g=uv+wob*.055*u/size;
+  vec2 h=vec2(u*.011)/size;
+  float f=F(g);
+  vec2 grad=vec2(F(g+vec2(h.x,0.))-F(g-vec2(h.x,0.)),F(g+vec2(0.,h.y))-F(g-vec2(0.,h.y)));
+  float inside=smoothstep(.40,.50,f), edge=exp(-pow((f-.46)*13.,2.));
+  float thick=smoothstep(.42,1.3,f);
+  vec2 off=grad*inside*(1.-thick*.6)*.17*bend;
+  float shine=0.;
+  for(int i=0;i<6;i++){ vec4 R=rings[i]; if(R.w<=0.) continue;
+    vec2 d=px-R.xy; float l=length(d)+.001, x=(l-R.z)/26., v=exp(-x*x)*R.w; off+=d/l*v*sin(x*2.2)*.028; shine+=v; }
+  vec2 s=uv-off*u/size;
+  vec3 c=vec3(texture(scene,s-off*.10).r,texture(scene,s).g,texture(scene,s+off*.10).b);
+  c=mix(c,c*1.18+vec3(.004,.006,.022),inside);                       // clear, like a drop of water
+  vec3 n=normalize(vec3(-grad*2.6,.62));
+  float lit=dot(n,normalize(vec3(-.45,.75,.45)));
+  c+=vec3(.95,.72,.80)*edge*(.05+.26*smoothstep(.1,1.,lit));
+  c+=vec3(1.,.95,.90)*pow(max(0.,lit),26.)*inside*.34;
+  c-=c*edge*.35*smoothstep(.2,-.6,lit);
+  c+=c*shine*.9;
+  vec2 q=uv-.5; c*=1.-dot(q,q)*.85;
+  c=1.-exp(-c*1.65);
+  c+=(hash(px+fract(t)*61.)-.5)/160.;
+  o=vec4(c,1.);
+}`);
+
+/* Buffers and targets */
+const quad = gl.createBuffer(), inst = gl.createBuffer(), gooBuf = gl.createBuffer();
+const vaoFull = gl.createVertexArray(), vaoLife = gl.createVertexArray(), vaoGoo = gl.createVertexArray();
+gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
+const attr = (vao, buf, stride, list) => {
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  if (buf) gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  for (const [loc, n, at] of list) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, stride*4, at*4); gl.vertexAttribDivisor(loc, 1); }
+};
+attr(vaoFull, null, 0, []);
+attr(vaoLife, inst, 11, [[1,4,0],[2,4,4],[3,3,8]]);
+attr(vaoGoo, gooBuf, 4, [[1,4,0]]);
+
+const target = () => ({t: gl.createTexture(), f: gl.createFramebuffer(), w: 0, h: 0});
+const scene = target(), field = target();
+let flowA = target(), flowB = target();
+const shape = (o, w, h, half) => {
+  o.w = w; o.h = h;
+  gl.bindTexture(gl.TEXTURE_2D, o.t);
+  if (half && deep) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR);
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, o.f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, o.t, 0);
+};
+
+/* The world: x,y,z with the viewer at z=0 */
+const FAR = 4.6, NEAR = .3, R = Math.random;
+let W = 0, H = 0, F = 1, res = 1, quality = 1, settle = 0;
+const spreadX = z => W*.56/F*z, spreadY = z => H*.56/F*z;
+const pick = () => { if (R() < TUNE.euglena) return 9; const r = R(); return r<.22?1 : r<.36?2 : r<.52?3 : r<.68?4 : r<.78?5 : r<.92?6 : 7; };
+const SIZE = [0, .115, .14, .10, .17, .30, .115, .05, .30, .125];
+const place = (o, z) => {
+  o.z = z; o.x = (R()*2-1)*spreadX(FAR); o.y = (R()*2-1)*spreadY(FAR); o.vx = o.vy = o.e = o.j = o.jv = 0;
+  if (o.kind !== 0) { o.kind = pick(); o.r = SIZE[o.kind]*(.6+R()*.85); }
+  o.hue = R(); o.ph = R()*6.28; o.a = R()*6.28; o.spin = (R()-.5)*.22;
+  return o;
+};
+const life = [], goo = [];
+const resize = () => {
+  if (!innerWidth || !innerHeight) return;
+  const first = !W, ox = W/F, oy = H/F;
+  W = innerWidth; H = innerHeight; F = .9*Math.sqrt(W*H);
+  res = Math.min(devicePixelRatio || 1, 2)*quality;
+  cv.width = W*res; cv.height = H*res;
+  shape(scene, cv.width, cv.height, true);
+  shape(field, Math.ceil(W/4), Math.ceil(H/4), true);
+  const fine = Math.max(2.5, Math.sqrt(W*H)/300), fw = Math.ceil(W/fine), fh = Math.ceil(H/fine);
+  if (flowA.w !== fw || flowA.h !== fh) { shape(flowA, fw, fh, true); shape(flowB, fw, fh, true); settle = 150; }
+  if (first) {
+    const deepZ = () => NEAR+(FAR-NEAR)*R();
+    for (let i = 0; i < TUNE.life; i++) life.push(place({kind:1}, deepZ()));
+    for (let i = 0; i < TUNE.specks; i++) life.push(place({kind:0, r:.005+R()*R()*.018}, deepZ()));
+    life.push({kind:8, x:0, y:0, z:2, r:.30, hue:.3, ph:0, a:0, spin:0, vx:0, vy:0, e:0, j:0, jv:0, at:5, go:-1});
+    for (let i = 0; i < TUNE.goo; i++) goo.push({x:(R()*2-1)*spreadX(3.4), y:(R()*2-1)*spreadY(3.4), z:.4+R()*3, r:.24+R()*.36, ph:R()*6.28});
+  } else for (const o of [...life, ...goo]) { o.x *= W/F/ox; o.y *= H/F/oy; }
+};
+addEventListener('resize', resize);
+resize();
+const D = new Float32Array(life.length*11), G = new Float32Array((TUNE.goo+8)*4);
+
+/* Fingers: a string of gel beads lags behind the first one */
+const touches = new Map(), rings = [], beads = Array.from({length:6}, () => ({x:0, y:0}));
+let grip = 0, used = false;
+const Y = e => H-e.clientY;
+const spot = e => {
+  const o = touches.get(e.pointerId), x = e.clientX, y = Y(e);
+  touches.set(e.pointerId, {x, y, px:o?o.px:x, py:o?o.py:y, far:o?o.far+Math.hypot(x-o.x, y-o.y):0});
+  if (!o && touches.size === 1 && grip < .1) for (const b of beads) { b.x = x; b.y = y; }
+  if (!used) { used = true; hint.className = 'gone'; }
+};
+const ring = (x, y, k) => { rings.push({x, y, r:0, k}); if (rings.length > 6) rings.shift(); };
+cv.addEventListener('pointerdown', e => { spot(e); ring(e.clientX, Y(e), 1); });
+cv.addEventListener('pointermove', e => { if (touches.has(e.pointerId) || e.movementX || e.movementY) spot(e); });
+for (const n of ['pointerup','pointercancel','pointerleave'])
+  cv.addEventListener(n, e => { if (n !== 'pointerup' || e.pointerType !== 'mouse') touches.delete(e.pointerId); });
+
+/* The scud: now and then it corkscrews across the view, bolting if touched */
+const scud = (o, dt) => {
+  if (calm || !TUNE.scudEvery) return false;
+  if (o.go < 0) {
+    if (T < o.at) return false;
+    o.go = 0; o.ox = o.oy = 0; o.ph = R()*6.28; o.e = o.j = o.jv = o.vx = o.vy = 0;
+    o.dir = (H > W ? 1.57 : 0)+(R()-.5)*1.1+(R() < .5 ? 3.1416 : 0);
+    o.th = R()*6.2832; o.surge = 1; o.side = (R()-.5)*.3;
+  }
+  /* one smooth corkscrew: full circles, always curling belly-inward. A touch only makes it hurry. */
+  o.surge += (1+Math.min(1, o.e)*1.1-o.surge)*Math.min(1, dt*2);
+  o.hue += (.30+.03*Math.sin(T*.8)-o.hue)*Math.min(1, dt*4);
+  if (o.go > 1) { o.go = -1; o.at = T+TUNE.scudEvery*(.6+R()*.8); return false; }
+  const c = Math.cos(o.dir), s = Math.sin(o.dir), half = (Math.abs(c)*W+Math.abs(s)*H)/2+220;
+  const rad = Math.min(Math.min(W, H)*.26, 170), lap = 2.7;           // circle size, seconds per circle
+  o.th -= dt*6.2832/lap*o.surge;
+  o.go += dt*o.surge*rad*2.1/lap/(2*half);                             // drifts about one diameter per circle
+  const th = o.th;
+  const along = (o.go*2-1)*half+rad*Math.cos(th), across = rad*Math.sin(th)+o.side*Math.min(W, H);
+  o.ox += o.vx*dt; o.oy += o.vy*dt;
+  o.z = 1.85-o.go*.4+.22*Math.sin(th);
+  const x = c*along-s*across, y = s*along+c*across;
+  /* face exactly along the path */
+  const drift = rad*2.1/lap, spin = -6.2832/lap*rad;
+  const fa = drift-spin*Math.sin(th), fc = spin*Math.cos(th);
+  o.a = Math.atan2(s*fa+c*fc, c*fa-s*fc);
+  o.x = x*o.z/F+o.ox; o.y = y*o.z/F+o.oy;
+  return true;
+};
+
+/* the same big eddies as in the shader, so the creatures ride what the ink rides */
+const eddy = (x, y, t) =>
+  .050*Math.sin(x*2.3+.9*Math.sin(y*1.7+t*.23)+t*.19)*Math.cos(y*2-t*.15+.8*Math.sin(x*1.4-t*.17))
+  +.018*Math.sin(x*5.1-t*.31+1.1*Math.sin(y*3.3+t*.27))*Math.cos(y*4.7+t*.25);
+const FU = new Float32Array(16);
+const stirInk = (dt, pts, go) => {
+  if (!deep) return;
+  FU.fill(0); pts.slice(0, 4).forEach((p, i) => FU.set([p.x, p.y, p.vx, p.vy], i*4));
+  gl.disable(gl.BLEND); gl.useProgram(churn.p); gl.bindVertexArray(vaoFull);
+  gl.uniform2f(churn.u.size, W, H); gl.uniform1f(churn.u.roil, TUNE.roil*go); gl.uniform1i(churn.u.was, 0);
+  gl.uniform4fv(churn.u['fing[0]'], FU); gl.activeTexture(gl.TEXTURE0);
+  gl.viewport(0, 0, flowA.w, flowA.h);
+  for (let n = settle+1; n > 0; n--) {
+    const step = n > 1 ? .04 : dt;
+    gl.uniform1f(churn.u.t, T-(n-1)*.04); gl.uniform1f(churn.u.dt, step);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, flowB.f); gl.bindTexture(gl.TEXTURE_2D, flowA.t);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    [flowA, flowB] = [flowB, flowA];
+  }
+  settle = 0;
+};
+
+const RU = new Float32Array(24);
+let last = 0, T = 0, trip = 0, slow = 0, wait = 3;
+const frame = now => {
+  requestAnimationFrame(frame);
+  const raw = Math.min(.1, (now-last)/1000 || .016); last = now;
+  const dt = Math.min(raw, .04), go = calm ? 0 : 1;
+  T += dt;
+
+  /* Drop resolution a notch if the device is struggling */
+  slow = slow*.97+raw*.03; wait -= raw;
+  if (wait < 0 && slow > .025 && quality > .5) { quality *= .82; wait = 2.5; slow = .016; resize(); }
+
+  /* Thick water: forward speed swells and sags */
+  const push = TUNE.speed*go*(1+TUNE.surge*Math.sin(T*.55)+TUNE.surge*.4*Math.sin(T*1.27+1));
+  trip += push*dt;
+  const roll = go*.10*Math.sin(T*.07), cr = Math.cos(roll), sr = Math.sin(roll);
+  const ex = W*(.5+go*.07*Math.sin(T*.11)), ey = H*(.52+go*.05*Math.cos(T*.09));
+
+  const pts = [...touches.values()];
+  for (const p of pts) {
+    const cap = v => Math.max(-500, Math.min(500, v));
+    p.vx = cap((p.x-p.px)/dt); p.vy = cap((p.y-p.py)/dt);
+    if (p.far > 110) { ring(p.x, p.y, .55); p.far = 0; }
+  }
+  for (const g of rings) { g.r += dt*230; g.k *= Math.exp(-dt*1.5); }
+  while (rings.length && rings[0].k < .02) rings.shift();
+
+  life.sort((a, b) => b.z-a.z);
+  const rr = TUNE.reach*TUNE.reach;
+  let n = 0;
+  for (const o of life) {
+    if (o.kind === 8) { if (!scud(o, dt)) continue; }
+    else { o.z -= push*dt; if (o.z < NEAR) place(o, FAR); }
+    const drag = Math.exp(-dt*1.5); o.vx *= drag; o.vy *= drag;
+    /* each kind has its own way of getting about */
+    const pace = 1.6+1.6*((o.ph*5.3)%1);         // each euglena keeps its own tempo (same sum in the shader)
+    const k = o.kind, beat = Math.sin(T*1.5+o.ph*3), pep = go*TUNE.pep;
+    const swim = pep*(k === 1 ? .05+.13*Math.max(0, beat)**3        // paramecium: glides, then darts
+      : k === 3 ? .075*Math.sin(T*.6+o.ph)                          // diatom: slides back and forth
+      : k === 9 ? .030*pace : k === 5 ? .03 : k === 6 ? .03*beat : k === 4 ? .02+.02*beat : k ? .02 : .012);
+    const turn = k === 1 ? Math.sin(T*.7+o.ph)*.9 : k === 6 ? .35*Math.sin(T*.4+o.ph) : k ? .12*Math.sin(T*.5+o.ph) : 1.2*Math.sin(T+o.ph);
+    o.a += (o.spin+turn*TUNE.pep)*dt*go;
+    o.x += (Math.cos(o.a)*swim+o.vx)*dt; o.y += (Math.sin(o.a)*swim+o.vy)*dt;
+    /* euglena: loops along a loose spring, steering gently toward the light */
+    let face = o.a, ox = 0, oy = 0;
+    if (k === 9) {
+      const off = Math.hypot(o.x, o.y), to = Math.atan2(-o.y, -o.x)-o.a;
+      if (off > .35) o.a += Math.atan2(Math.sin(to), Math.cos(to))*.22*dt*go;
+      const hand = o.ph < 3.1416 ? 1 : -1;   // half circle one way, half the other
+      const th = -hand*(go*T*pace+o.ph), rad = .11*(.8+.4*o.hue), spin = -hand*pace*rad*go, ride = .030*pace*pep+1e-4;
+      const ca = Math.cos(o.a), sa = Math.sin(o.a);
+      const al = rad*Math.cos(th), ac = rad*Math.sin(th);
+      ox = ca*al-sa*ac; oy = sa*al+ca*ac;
+      const fa = ride-spin*Math.sin(th), fc = spin*Math.cos(th);
+      face = Math.atan2(sa*fa+ca*fc, ca*fa-sa*fc);
+    }
+    /* springy bodies: poke one and it wobbles until it settles */
+    o.jv += (-95*o.j-3.4*o.jv)*dt; o.j = Math.max(-1, Math.min(1, o.j+o.jv*dt));
+    /* syrupy sway that travels through the depth of the water */
+    const X = o.x+ox+go*.07*Math.sin(T*.5+o.z*2.1+o.y*1.3), Q = o.y+oy+go*.07*Math.cos(T*.43+o.z*1.8+o.x*1.5);
+    const s = F/o.z, x = ex+(X*cr-Q*sr)*s, y = ey+(X*sr+Q*cr)*s;
+    o.e *= Math.exp(-dt*1.1);
+    const size = Math.max(o.kind ? 2 : 1.3, o.r*s);
+    if (x < -size || x > W+size || y < -size || y > H+size) continue;
+    if (go) {
+      const U = Math.sqrt(W*H), a = (x-W/2)/U, b = (y-H/2)/U, e = .02, lift = TUNE.carry*TUNE.roil*U/s*dt/(2*e);
+      o.x += (eddy(a, b+e, T)-eddy(a, b-e, T))*lift; o.y -= (eddy(a+e, b, T)-eddy(a-e, b, T))*lift;
+    }
+
+    const body = k ? size*.45 : 0;
+    for (const p of pts) {
+      const dx = x-p.x, dy = y-p.y, d = Math.max(0, Math.hypot(dx, dy)-body), near = Math.exp(-d*d/rr*1.6);
+      if (near < .02) continue;
+      o.e += (1-o.e)*Math.min(1, near*dt*14);
+      o.jv += near*dt*Math.min(75, 6+Math.hypot(p.vx, p.vy)*.22)*Math.cos(o.a*2);
+      o.vx += (p.vx*.55-dy*.5)*near*dt*1.8/s; o.vy += (p.vy*.55+dx*.5)*near*dt*1.8/s;
+    }
+    for (const g of rings) {
+      const d = (Math.hypot(x-g.x, y-g.y)-g.r)/34;
+      if (d*d < 4) o.jv += g.k*Math.exp(-d*d)*dt*46;
+      if (d*d < 4) o.e += Math.max(0, g.k*Math.exp(-d*d)-o.e)*Math.min(1, dt*12);
+    }
+
+    /* focus: sharp in the middle distance, soft up close and far away */
+    const z = o.z, blur = z < 1.05 ? Math.min(1, (1.05-z)*1.35) : Math.min(.5, Math.max(0, z-2.2)*.2);
+    const fade = Math.min(1, (z-NEAR)/.45)*Math.min(1, (FAR-z)/.9)*Math.min(1, 1.9/z)*(o.kind || z > .8 ? 1 : .5);
+    D.set([x, y, size, face+roll, o.kind, o.hue, o.ph, o.e, blur, fade, o.j], n*11); n++;
+  }
+
+  let m = 0;
+  for (const o of goo) {
+    o.z -= push*dt*1.15;
+    if (o.z < .32) { o.z = 3.4; o.x = (R()*2-1)*spreadX(3.4); o.y = (R()*2-1)*spreadY(3.4); }
+    const X = o.x+go*.13*Math.sin(T*.37+o.ph), Q = o.y+go*.13*Math.cos(T*.31+o.ph*1.7), s = F/o.z;
+    const x = ex+(X*cr-Q*sr)*s, y = ey+(X*sr+Q*cr)*s;
+    const breathe = 1+go*.13*Math.sin(T*.8+o.ph*3);
+    G.set([x, y, o.r*s*breathe, .95*Math.min(1, (o.z-.32)/.5)*Math.min(1, (3.4-o.z)/1.1)], m*4); m++;
+  }
+  grip += ((pts.length ? 1 : 0)-grip)*(1-Math.exp(-dt*(pts.length ? 5 : 1.1)));
+  beads.forEach((b, i) => {
+    const lead = i ? beads[i-1] : pts[0];
+    if (lead) { const k = 1-Math.exp(-dt*(i ? 6 : 14)); b.x += (lead.x-b.x)*k; b.y += (lead.y-b.y)*k; }
+    G.set([b.x, b.y, (82-i*8)*(.3+.7*TUNE.fingerGoo), grip*(.72-i*.05)*Math.min(1, TUNE.fingerGoo*1.2)], m*4); m++;
+  });
+  for (const p of pts) { p.px = p.x; p.py = p.y; }
+
+  /* Draw */
+  stirInk(dt, pts, go);
+  gl.disable(gl.BLEND);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f); gl.viewport(0, 0, scene.w, scene.h);
+  gl.useProgram(murk.p); gl.uniform2f(murk.u.size, W, H); gl.uniform2f(murk.u.eye, ex, ey);
+  gl.uniform1f(murk.u.t, T); gl.uniform1f(murk.u.trip, trip);
+  gl.uniform1i(murk.u.flow, 0); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, flowA.t);
+  gl.bindVertexArray(vaoFull); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.useProgram(beasts.p); gl.uniform2f(beasts.u.size, W, H); gl.uniform1f(beasts.u.t, go*T); gl.uniform1f(beasts.u.flare, TUNE.flare); gl.uniform1f(beasts.u.juice, TUNE.juice);
+  gl.bindBuffer(gl.ARRAY_BUFFER, inst); gl.bufferData(gl.ARRAY_BUFFER, D.subarray(0, n*11), gl.DYNAMIC_DRAW);
+  gl.bindVertexArray(vaoLife); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, field.f); gl.viewport(0, 0, field.w, field.h);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.blendFunc(gl.ONE, gl.ONE);
+  gl.useProgram(gel.p); gl.uniform2f(gel.u.size, W, H);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gooBuf); gl.bufferData(gl.ARRAY_BUFFER, G.subarray(0, m*4), gl.DYNAMIC_DRAW);
+  gl.bindVertexArray(vaoGoo); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, m);
+
+  gl.disable(gl.BLEND);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height);
+  gl.useProgram(lens.p); gl.uniform2f(lens.u.size, W, H); gl.uniform1f(lens.u.t, T); gl.uniform1f(lens.u.bend, TUNE.bend);
+  RU.fill(0); rings.forEach((g, i) => RU.set([g.x, g.y, g.r, g.k], i*4)); gl.uniform4fv(lens.u['rings[0]'], RU);
+  gl.uniform1i(lens.u.scene, 0); gl.uniform1i(lens.u.field, 1);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, field.t);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, scene.t);
+  gl.bindVertexArray(vaoFull); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+};
+requestAnimationFrame(frame);
+cv.addEventListener('webglcontextlost', () => setTimeout(() => location.reload(), 300));
+}
+}
+</script>
+</body>
+</html>
