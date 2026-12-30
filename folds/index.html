@@ -1,0 +1,957 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ink folds</title>
+<meta name="claude:search" content="A full-screen field of moving ink where invisible folds open for a few seconds. Ink passing through one falls into symmetry, around a center or down a middle line, unfolds into something almost like a flower or a wing, then drifts apart. Unseen visitors dart between folds carrying color. Tap to plant a fold, drag to stir. The currents play grainy liquid drones. Live fluid simulation, abstract generative art, symmetry.">
+<style>
+html,body{height:100%}
+body{margin:0;background:#12051a;color:#fff3dc;color-scheme:dark;overflow:hidden;font:400 17px/1.4 "Avenir Next",Avenir,"Segoe UI",sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+p{position:fixed;left:16px;right:16px;bottom:max(36px,env(safe-area-inset-bottom));margin:0;text-align:center;pointer-events:none;text-shadow:0 0 14px #12051a,0 0 5px #12051a;transition:opacity 1.6s}
+p.gone{opacity:0}
+button{position:fixed;top:max(14px,env(safe-area-inset-top));right:14px;width:48px;height:48px;border:0;border-radius:50%;padding:0;background:#ffffff14;color:#fff3dc;cursor:pointer;display:grid;place-items:center;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:2px solid #fff3dc;outline-offset:3px}
+button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+button .on,button[aria-pressed=true] .off{display:none}button[aria-pressed=true] .on{display:inline}
+</style>
+</head>
+<body>
+<canvas id="ink" aria-label="Ink drifting in dark water, falling in and out of symmetry"></canvas>
+<button id="sound" type="button" aria-pressed="false" aria-label="Sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.500 9.500z"/><path class="on" d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11"/><path class="off" d="M16 9.500l5 5M21 9.500l-5 5"/></svg></button>
+<p id="hint">Tap to plant a fold</p>
+
+<script>
+{
+/* ---- Things to play with ---- */
+const TUNE = {
+  speed: .13,       // how fast you move forward
+  surge: .45,       // how much that speed swells and sags (0 = steady)
+  life: 0,          // number of creatures
+  specks: 160,      // bacteria and drifting bits
+  goo: 0,           // gel blobs (off here; the ink is the show)
+  pour: 1.5,        // seconds between pours, roughly
+  sink: .025,        // how heavy the ink is
+  center: 0,        // gravity: 1 = pulls to the middle, 0 = pulls down
+  orbit: .45,       // how much the ink circles the middle as it falls in
+  swell: .26,       // how much the clouds puff outward
+  curl: .85,        // how tightly it curls
+  linger: 15,       // seconds before a cloud thins away
+  glow: 2.05,       // ink brightness
+  carry: .6,        // how much the background currents carry the creatures
+  vignette: .75,    // how dark the edges get (0 = none, 1 = black corners)
+  bend: .4,         // how strongly the gel distorts what's behind it
+  euglena: .09,     // share of the creatures that are euglena
+  scudEvery: 0,     // seconds between scud visits, roughly (0 = never)
+  juice: 1,         // squash, stretch and wobble of every body
+  pep: 1,           // how energetically they swim
+  fingerGoo: 0,     // gel that follows your finger (0 = none, 1 = lots)
+  reach: 85,        // touch radius, px
+  flare: 1.5,       // brightness when touched
+  folds: 4,         // how many places are folding at once (up to 5)
+  hold: 6,          // seconds a fold lasts, roughly
+  open: 1.5,        // how strongly the ink unfolds from the middle
+  wakes: 3,         // unseen visitors carrying color between folds (up to 3)
+  volume: .8,
+  grains: 1,        // how many grains fly at once
+  bubbles: .5       // little liquid blips where the water curls tightly
+};
+
+const cv = document.getElementById('ink'), hint = document.getElementById('hint');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const gl = cv.getContext('webgl2', {alpha:false, antialias:false, powerPreference:'high-performance'});
+if (!gl) hint.textContent = 'This one needs WebGL 2, which is not available in this browser.';
+else {
+const deep = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
+
+const program = (vs, fs) => {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+    const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n);
+  }
+  return {p, u};
+};
+const NOISE = `
+float hash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
+`;
+const FULL = `layout(location=0) in vec2 q; out vec2 uv; void main(){ uv=q*.5+.5; gl_Position=vec4(q,0.,1.); }`;
+
+/* 1. The water: a small live fluid simulation. Ink has weight, so it plunges, mushrooms and curls. */
+const SIM = `
+in vec2 uv; out vec4 o; uniform vec2 size,px; uniform float t,dt; uniform sampler2D vel,ink,prs,crl;
+#define U sqrt(size.x*size.y)
+#define V(a,b) texture(vel,uv+vec2(a,b)*px).xy
+`;
+const FOLD = `
+uniform vec4 fold[5],foldB[5];                 // x, y, radius, strength | folds, angle, opening
+vec2 A_; vec4 E_; float S_;
+/* where point p looks when it is folded around spot i; also keeps the axes needed to turn a velocity */
+vec2 folded(int i,vec2 p){ vec2 d=p-fold[i].xy; float r=length(d), g=foldB[i].y, seg=6.28318/foldB[i].x, a=atan(d.y,d.x)-g, f=mod(a+seg*.5,seg)-seg*.5, b=abs(f)+g;
+  S_=f<0.?-1.:1.; E_=vec4(cos(b),sin(b),cos(a+g),sin(a+g)); return fold[i].xy+r*E_.xy; }
+float grip(int i,vec2 p,float dt){ float r=length(p-fold[i].xy)/(fold[i].z+.0001); return 1.-exp(-dt*7.*fold[i].w*smoothstep(1.,.45,r)); }
+`;
+const curlP = program(FULL, SIM + `void main(){ vec2 h=px*size/U;
+  o=vec4(.5*((V(1,0).y-V(-1,0).y)/h.x-(V(0,1).x-V(0,-1).x)/h.y)); }`);
+const pushP = program(FULL, NOISE + SIM + FOLD + `
+uniform vec4 fing[4],jet[7]; uniform float sink,curl,center,orbit;
+float psi(vec2 p){ return .050*sin(p.x*2.3+.9*sin(p.y*1.7+t*.23)+t*.19)*cos(p.y*2.0-t*.15+.8*sin(p.x*1.4-t*.17))
+  +.018*sin(p.x*5.1-t*.31+1.1*sin(p.y*3.3+t*.27))*cos(p.y*4.7+t*.25); }
+void main(){
+  vec2 p=(uv-.5)*size/U, h=px*size/U, v=texture(vel,uv-texture(vel,uv).xy*dt*U/size).xy;
+  float d=min(texture(ink,uv).a,1.4), e=.02;
+  /* curls inside curls */
+  float w=texture(crl,uv).r, a=abs(texture(crl,uv+vec2(px.x,0.)).r)-abs(texture(crl,uv-vec2(px.x,0.)).r),
+        b=abs(texture(crl,uv+vec2(0.,px.y)).r)-abs(texture(crl,uv-vec2(0.,px.y)).r);
+  vec2 n=vec2(a,b)/(length(vec2(a,b))+.02);
+  v+=vec2(n.y,-n.x)*w*curl*h.x*7.*dt;
+  /* gravity: straight down, or toward a point in the middle with a lazy orbit around it */
+  float r=length(p); vec2 in_=-p/(r+.05)*smoothstep(0.,.16,r);
+  v+=mix(vec2(0.,-1.),in_*2.7+vec2(-in_.y,in_.x)*orbit*1.7,center)*d*sink*dt;
+  v+=((vec2(noise(p*13.+t*.7),noise(p*13.+37.-t*.6))-.5)*1.3+(vec2(noise(p*5.+t*.4),noise(p*5.+17.-t*.35))-.5)*1.5)*d*dt;
+  vec2 back=vec2(psi(p+vec2(0.,e))-psi(p-vec2(0.,e)),psi(p-vec2(e,0.))-psi(p+vec2(e,0.)))/(2.*e)*.55;
+  v=mix(v,back*(1.-.6*center),1.-exp(-dt*mix(.30,.55,center)));
+  for(int i=0;i<4;i++){
+    vec2 q=p-(fing[i].xy/size-.5)*size/U; float k=exp(-dot(q,q)/.007);
+    v=mix(v,fing[i].zw/U*.6,min(1.,k*dt*13.)*step(.5,length(fing[i].zw)));
+  }
+  for(int i=0;i<7;i++){ vec2 q=p-jet[i].xy; float k=exp(-dot(q,q)/(i<4?.0016:.0007)); v=mix(v,jet[i].zw,min(1.,k*dt*12.)*step(.001,length(jet[i].zw)));
+  }
+  for(int i=0;i<5;i++){ float k=grip(i,p,dt); if(k<.0005) continue; vec2 q=folded(i,p), w=texture(vel,q*U/size+.5).xy;
+    float vr=dot(w,E_.xy), vt=dot(w,vec2(-E_.y,E_.x)); v=mix(v,vr*E_.zw+S_*vt*vec2(-E_.w,E_.z),k); }
+  o=vec4(clamp(v,-1.6,1.6),0.,1.);
+}`);
+const divP = program(FULL, SIM + FOLD + `uniform float swell; void main(){ vec2 h=px*size/U; float d=texture(ink,uv).a;
+  /* asking the water to spread wherever there is ink is what makes a cloud bloom */
+  o=vec4(.5*((V(1,0).x-V(-1,0).x)/h.x+(V(0,1).y-V(0,-1).y)/h.y)-swell*smoothstep(.10,1.1,d));
+  vec2 p=(uv-.5)*size/U; for(int i=0;i<5;i++){ vec2 q=p-fold[i].xy; float R=fold[i].z*.30+.001, rr=dot(q,q)/(R*R); o-=foldB[i].z*fold[i].w*(exp(-rr)-.16*exp(-rr*.16)); } }`);
+const presP = program(FULL, SIM + `uniform float keep; void main(){ float h=px.x*size.x/U;
+  #define P(a,b) texture(prs,uv+vec2(a,b)*px).r
+  o=vec4((P(1,0)+P(-1,0)+P(0,1)+P(0,-1))*keep*.25-texture(crl,uv).r*h*h*.25); }`);
+const freeP = program(FULL, SIM + `void main(){ vec2 h=px*size/U;
+  #define P(a,b) texture(prs,uv+vec2(a,b)*px).r
+  o=vec4(texture(vel,uv).xy-.5*vec2((P(1,0)-P(-1,0))/h.x,(P(0,1)-P(0,-1))/h.y),0.,1.); }`);
+/* carries the ink itself: color times density in rgb, density in a */
+const inkP = program(FULL, NOISE + SIM + FOLD + `
+uniform vec4 drop[9]; uniform vec3 tint[9]; uniform float linger,swell,center;
+void main(){
+  vec2 p=(uv-.5)*size/U, v=texture(vel,uv).xy+mix(p*.030,-p*.13+vec2(p.y,-p.x)*-.07,center);   // drifts toward you, or draws inward
+  vec2 b=uv-v*dt*U/size; vec2 in_=step(vec2(0.),b)*step(b,vec2(1.));
+  vec4 c=texture(ink,b)*in_.x*in_.y*exp(-dt/linger); c*=1.-smoothstep(1.2,3.,c.a)*dt*1.5; c*=1.-swell*1.15*smoothstep(.10,1.1,c.a)*dt;                         // spreading thins it
+  for(int i=0;i<9;i++){ vec2 q=p-drop[i].xy; float k=exp(-dot(q,q)/(drop[i].z*drop[i].z))*drop[i].w;
+    k*=.55+.9*noise(p*42.+t*5.); c+=vec4(tint[i],1.)*k*dt; }
+  for(int i=0;i<5;i++){ float k=grip(i,p,dt); if(k>.0005) c=mix(c,texture(ink,folded(i,p)*U/size+.5),k); }
+  o=max(c,0.);
+}`);
+/* carries a map of where each bit of water came from, so fine texture travels with the ink */
+const mapP = program(FULL, SIM + FOLD + `uniform float center; void main(){
+  vec2 p=(uv-.5)*size/U, v=texture(vel,uv).xy+mix(p*.030,-p*.13+vec2(p.y,-p.x)*-.07,center);
+  o=vec4((texture(ink,uv-v*dt*U/size).xy-v*dt)*exp(-dt*.55),0.,1.);
+  for(int i=0;i<5;i++){ float k=grip(i,p,dt); if(k>.0005){ vec2 q=folded(i,p); o.xy=mix(o.xy,q+texture(ink,q*U/size+.5).xy-p,k); } } }`);
+
+/* Lighting the cloud: puffy detail, light from the upper left, soft shadow inside the ink */
+const murk = program(FULL, NOISE + `
+in vec2 uv; out vec4 o; uniform vec2 size,eye; uniform float t; uniform sampler2D ink,map;
+/* cauliflower: rounded puffs with sharp creases between them, puffs upon puffs */
+float billow(vec2 p){ p+=.6*(vec2(noise(p*.6),noise(p*.6+9.))-.5); float s=0.,a=.58;
+  for(int i=0;i<4;i++){ s+=a*sqrt(abs(noise(p)*2.-1.)); p=mat2(1.6,1.2,-1.2,1.6)*p+7.; a*=.50; } return s; }
+float body(vec2 u,float puff){ float d=texture(ink,u).a; return max(0.,d*1.15+(puff-.78)*1.05*smoothstep(0.,.45,d)*(1.-.35*smoothstep(.6,1.6,d))); }
+void main(){
+  float U=sqrt(size.x*size.y); vec2 p=(uv-.5)*size/U, m=p+texture(map,uv).xy, L=normalize(vec2(-.55,.83));
+  float r=length(p*vec2(1.,.8));
+  vec3 c=vec3(.004,.007,.020)+vec3(.006,.020,.060)*exp(-r*r*3.);                         // dark clear water
+  /* an older, softer cloud farther back */
+  vec2 bu=vec2(1.-uv.x,uv.y)*.74+vec2(.13,.17); vec4 k=texture(ink,bu); float bd=1.-exp(-k.a*1.1);
+  c=mix(c,k.rgb/(k.a+.02)*.24+vec3(.0,.006,.02),bd*.75);
+  /* the cloud */
+  float puff=billow(m*5.2+t*.03), e=.010;
+  float D=body(uv,puff);
+  float dx=body(uv+vec2(e,0.)*U/size,billow((m+vec2(e,0.))*5.2+t*.03)), dy=body(uv+vec2(0.,e)*U/size,billow((m+vec2(0.,e))*5.2+t*.03));
+  vec3 n=normalize(vec3(D-dx,D-dy,.075));
+  float sh=0.; for(int i=1;i<=6;i++){ float s=float(i)*.021; sh+=texture(ink,uv+L*s*U/size).a*(1.-float(i)*.11); }
+  float sun=exp(-sh*.48), ndl=max(0.,dot(n,normalize(vec3(L,.65))));
+  vec4 q=texture(ink,uv); vec3 hue=q.rgb/(q.a+.004);
+  /* Quink's trick: where ink thins, its other dyes show */
+  float thin=exp(-D*2.6), w1=noise(m*3.1+5.), w2=noise(m*2.3+23.);
+  vec3 split=mix(vec3(.02,.62,.80),mix(vec3(.95,.07,.42),vec3(1.,.55,.12),smoothstep(.52,.72,w2)),smoothstep(.45,.65,w1));
+  hue=mix(hue,split,thin*.55);
+  float A=1.-exp(-D*2.9);
+  vec3 lit=hue*(.16+1.75*sun*(.18+.82*ndl))+hue*hue*sun*.35;
+  lit+=mix(hue,vec3(.75,.85,1.),.35)*pow(ndl,9.)*sun*.34;                                 // bright crests
+  lit*=mix(1.,.30+.85*smoothstep(.42,.95,puff),1.-thin*.7);                                         // dark creases between puffs
+  c=mix(c,lit*${TUNE.glow.toFixed(3)},A);
+  float vg=smoothstep(1.32,.35,length((uv-.5)*2.)*.94);
+  c*=mix(1.,vg,${TUNE.vignette.toFixed(3)});
+  o=vec4(max(c,0.),1.);
+}`);
+
+const JEWEL = `
+vec3 jewel(float i){
+  int k=int(mod(i,8.));
+  return k==0?vec3(.72,.01,.10):k==1?vec3(.02,.15,.80):k==2?vec3(.98,.17,.04):k==3?vec3(.36,.03,.66):
+         k==4?vec3(.00,.52,.26):k==5?vec3(.80,.02,.42):k==6?vec3(.00,.50,.60):vec3(.42,.06,.92);
+}
+/* creatures get gold where the ink has violet */
+vec3 gem(float i){ return mod(i,8.)>6.5 ? vec3(1.,.66,.08) : jewel(i); }
+`;
+
+/* 2. The life */
+const beasts = program(`
+layout(location=0) in vec2 q; layout(location=1) in vec4 a; layout(location=2) in vec4 b; layout(location=3) in vec3 c;
+uniform vec2 size; out vec2 pq; flat out vec4 w; flat out vec3 k;
+void main(){
+  float s=sin(a.w),d=cos(a.w); pq=q*1.3; w=b; k=c;
+  vec2 e=a.xy+mat2(d,s,-s,d)*q*a.z*1.3;
+  gl_Position=vec4(e/size*2.-1.,0.,1.);
+}`, NOISE + JEWEL + `
+in vec2 pq; flat in vec4 w; flat in vec3 k; out vec4 o; uniform float t,flare,juice;
+float S;
+float in_(float d){ return smoothstep(1.+S,1.-S,d); }
+float ring(float d,float at,float wd){ wd+=S*.5; float x=(d-at)/wd; return exp(-x*x)*.06/(.06+S*.25); }
+void main(){
+  int kind=int(w.x+.5); float hue=w.y, ph=w.z, e=w.w, blur=k.x, fade=k.y;
+  S=.035+blur*.42; float fine=1.-smoothstep(.0,.55,blur);
+  float own=floor(fract(ph*3.17)*8.);
+  #define LIT(i) (gem(i)*1.2+vec3(.13))
+  vec3 green=LIT(own), gold=LIT(own+3.), aqua=LIT(own+5.), pale=mix(vec3(1.,.93,.84),LIT(own+2.),.42), rust=LIT(own+1.);
+  vec3 c=vec3(0.); float A=0.;
+  /* jelly: every body breathes, stretches while keeping its volume, and ripples */
+  float J=k.z*juice, tm=t*(.8+.5*fract(ph*2.7));
+  float firm=kind==3?.35:kind==8?.15:kind==5?.25:1.;
+  float st=exp(clamp((.075*sin(tm*1.9+ph)*juice+J*.34)*firm,-.4,.4));
+  vec2 p=vec2(pq.x/st,pq.y*st);
+  if(kind>0) p+=(.022*juice+abs(J)*.09)*firm*vec2(sin(p.y*5.+tm*2.6+ph),sin(p.x*5.5-tm*2.2+ph*2.));
+  float r0=length(p);
+  if(kind==0){                                        // specks
+    float d=length(p*vec2(1.,1.+hue*2.5));
+    float m=exp(-d*d*5.)*(1.-smoothstep(.7,1.,r0));
+    c=mix(green,pale,hue)*m*.8; A=m*.15;
+  } else if(kind==1){                                 // paramecium
+    vec2 q=p; q.y+=(.05+.06*(q.x-.9)*(q.x-.9)*.5)*sin(q.x*3.4+tm*3.2+ph);
+    float d=length(vec2(q.x/.84,q.y/(.33*(1.+.28*q.x))));
+    float m=in_(d);
+    vec3 tone=mix(aqua,pale,hue);
+    c=tone*(m*.16+ring(d,.95,.06)*.75);
+    /* cilia: each hair bends as it strokes, and the strokes travel down the body in waves */
+    float ang=atan(q.y/(.33*(1.+.28*q.x)),q.x/.84);
+    float hh=length(q)*(1.-1./max(d,.001))/.095;
+    if(hh>-.15 && hh<1.){
+      float up=max(hh,0.), beat=sin(ang*4.-tm*6.5+ph);
+      float root=ang-up*up*(.10*beat+.07*sin(ang))-up*.05*beat;
+      float hair=abs(fract(root*88./6.28318)-.5)*2.;
+      float wide=mix(.30,.08,up)+blur*.6;
+      vec3 silk=mix(tone,mix(pale,aqua,.5+.5*sin(ang*2.-tm*1.2)),.55);
+      c+=silk*smoothstep(wide+.34,wide*.4,hair)*(1.-up)*(.60+.40*beat)*.8*mix(.3,1.,fine);
+    }
+    c+=mix(gold,green,hue)*m*smoothstep(.55,.8,noise(q*13.+vec2(sin(tm*.7+q.y*6.)*1.6,cos(tm*.6+q.x*4.)*1.6+ph)))*.5*fine;
+    vec2 n=(q-vec2(.02,.03))/vec2(.2,.12); c+=pale*exp(-dot(n,n)*1.6)*.5;
+    for(int i=0;i<2;i++){ float s=float(i)*2.-1.; float cy=fract(t*.24+ph+s*.25), R=.03+.085*smoothstep(0.,.82,cy)*(1.-smoothstep(.86,.98,cy));
+      c+=aqua*ring(length(q-vec2(s*.48,.02))/R,.85,.22)*.5*fine; }
+    A=m*.34;
+  } else if(kind==2){                                 // volvox: a turning globe of cells
+    float d=r0/.86, m=in_(d); float z=sqrt(max(0.,1.-d*d));
+    vec3 n=vec3(p/.86,z); float a1=t*.55+ph, s1=sin(a1), c1=cos(a1);
+    float dots=0.;
+    for(int i=0;i<2;i++){ vec3 g=n; if(i==1) g.z=-g.z;
+      g=vec3(g.x*c1+g.z*s1,g.y,g.z*c1-g.x*s1);
+      dots+=(.65+.55*sin(g.x*4.+g.y*3.-tm*2.4))*smoothstep(.42,.08,length(fract(g*5.5+.5)-.5))*(i==0?1.:.35); }
+    c=green*(m*.10+ring(d,.96,.05)*.55+m*dots*.75*(.35+.65*fine));
+    for(int i=0;i<4;i++){ float f=float(i)*1.7+ph+tm*.22; vec3 h=vec3(cos(f),sin(f*1.9)*.8,sin(f))*.46;
+      h=vec3(h.x*c1-h.z*s1,h.y,h.z*c1+h.x*s1); float D=length(p-h.xy)/(.15+.03*sin(tm*1.8+float(i)*2.));
+      c+=mix(green,gold,.3)*(in_(D)*.35+ring(D,.9,.14)*.4)*(.65+h.z); }
+    A=m*.30;
+  } else if(kind==3){                                 // diatom: ribbed glass boat
+    float W=.23*pow(max(0.,1.-p.x*p.x/.81),.65)+.001;
+    float d=max(abs(p.y)/W,abs(p.x)/.9), m=in_(d)*step(abs(p.x),.9);
+    vec3 tone=mix(gold,rust,hue*.35);
+    c=tone*(m*.20+ring(d,.93,.10)*m*.75);
+    c+=pale*m*pow(.5+.5*sin(p.x*70.),3.)*smoothstep(.12,.3,d)*.38*fine;
+    c+=pale*m*exp(-pow(p.y*55.,2.))*.4*fine;
+    c+=tone*m*exp(-pow((abs(p.x)-.36-.10*sin(tm*1.1))*5.5,2.))*.5;
+    c+=pale*m*exp(-pow((p.x-1.1*sin(tm*.8+ph))*9.,2.))*.35;
+    A=m*.42;
+  } else if(kind==4){                                 // amoeba: slow gloop with things inside
+    float a=atan(p.y,p.x);
+    float R=.56+.12*sin(a*2.+tm*.9+ph)+.10*sin(a*3.-tm*.75+ph*2.)+.06*sin(a*5.+tm*1.3);
+    /* now and then it nearly pulls itself in two, then snaps back */
+    float sep=.60*smoothstep(.25,.95,sin(tm*.38+ph)), lobe=.5*R*R;
+    vec2 u1=p-vec2(sep,0.), u2=p+vec2(sep*.92,0.);
+    float d=inversesqrt(lobe/(dot(u1,u1)+.0004)+lobe*.85/(dot(u2,u2)+.0004)+1e-5), m=in_(d);
+    vec3 tone=mix(pale,aqua,hue*.7);
+    c=tone*(m*.10+m*pow(min(d,1.),4.)*.28+ring(d,.96,.05)*.55);
+    vec2 fl=p*7.+vec2(sin(tm*.8+p.y*3.),cos(tm*.7+p.x*3.))*1.8+ph;
+    c+=mix(gold,green,.35)*in_(d*1.2)*smoothstep(.6,.82,noise(fl*1.5))*.6*fine;
+    vec2 nu=vec2(p.x<0.?p.x+sep*.92:p.x-sep,p.y)-.10*vec2(sin(tm*.7+ph),cos(tm*.6))*(1.-sep); float D=length(nu)/(.16+.015*sin(tm*2.3));
+    c+=mix(aqua,gold,hue)*(in_(D)*.32+ring(D,.92,.12)*.35+exp(-D*D*12.)*.5);
+    float V=length(p+.27*vec2(cos(t*.2+ph),sin(t*.23)))/(.02+.10*smoothstep(0.,.8,fract(t*.19+ph))*(1.-smoothstep(.85,.98,fract(t*.19+ph))));
+    c+=pale*ring(V,.9,.16)*.45;
+    A=m*.36;
+  } else if(kind==5){                                 // spirogyra: a strand with a green helix
+    float y=p.y-.15*sin(p.x*2.6-tm*1.5+ph)-.06*sin(p.x*5.7-tm*2.3), W=.085+.010*sin(p.x*9.-tm*3.);
+    float d=abs(y)/W, end=smoothstep(.98,.90,abs(p.x)), m=in_(d)*end;
+    c=pale*(m*.07+ring(d,.93,.12)*end*.36);
+    float cell=abs(fract(p.x*3.5+.5)-.5)/3.5; c+=pale*m*exp(-pow(cell*70.,2.))*.4*fine;
+    float hx=abs(y-W*.72*sin(p.x*34.+ph-tm*1.6)); c+=green*m*exp(-pow(hx*(52.-30.*blur),2.))*.95;
+    float h2=abs(y+W*.72*sin(p.x*34.+ph-tm*1.6)); c+=green*m*exp(-pow(h2*60.,2.))*.35*fine;
+    A=m*.30;
+  } else if(kind==6){                                 // closterium: green crescent
+    float fx=.40+.24*sin(tm*1.5+ph), y=p.y-fx*p.x*p.x+fx*.4, W=.17*pow(max(0.,1.-p.x*p.x/.85),.8)+.001;
+    float d=max(abs(y)/W,abs(p.x)/.92), m=in_(d)*step(abs(p.x),.92);
+    c=green*(m*.34*smoothstep(.02,.13,abs(p.x))+ring(d,.93,.10)*m*.45);
+    c+=mix(green,pale,.5)*m*exp(-pow((abs(y)-W*.4)*60.,2.))*.4*fine;
+    c+=pale*m*exp(-pow(p.x*13.,2.))*.35;
+    c+=gold*m*smoothstep(.72,.9,noise(vec2(p.x*16.-tm*1.8*sign(p.y),p.y*22.+ph)))*.6*fine;
+    A=m*.42;
+  } else if(kind==8){                                 // scud: glassy freshwater shrimp, seen from the side
+    float curl=hue, R=1./mix(.62,1.75,curl);           // hue carries how tightly it is curled
+    vec2 v=p-vec2(0.,.12+.14*curl-R); float u=atan(v.x,v.y)*R/.84, y=length(v)-R;
+    float W=.150*pow(max(0.,1.-u*u),.40)*(.70+.42*smoothstep(-1.,.35,u)-.16*smoothstep(.45,1.,u))+.001;
+    float d=abs(y)/W, on=step(abs(u),1.), m=in_(d)*on;
+    vec3 shell=mix(vec3(.50,.62,.30),vec3(.88,.86,.60),clamp(.5+.5*y/W,0.,1.));
+    float pl=fract(u*6.5-y*2.2), seam=smoothstep(.80,1.,pl)*(1.-smoothstep(.97,1.,pl)*.6);
+    c=shell*(m*.09+m*pow(min(d,1.),3.)*.20+ring(d,.95,.06)*on*.50+m*seam*.34*fine);
+    /* dark gut pulsing along the back, soft amber organs under it */
+    float gy=y/W-.18, food=.55+.45*sin(u*11.-t*2.2);
+    c+=vec3(.62,.36,.10)*m*exp(-gy*gy*22.)*smoothstep(.86,.55,abs(u))*(.35+.45*food);
+    c+=gold*m*smoothstep(.52,.82,noise(vec2(u*9.+t*.1,y*24.)))*smoothstep(.75,.2,abs(u-.15))*.30;
+    c+=vec3(.95,1.,.80)*m*exp(-pow((y/W-.62)*8.,2.))*.24;
+    /* walking legs trail back; swimmerets behind them blur with speed */
+    float dn=(-y-W*.86)/mix(.25,.30,smoothstep(-.5,.3,u));
+    if(dn>0. && dn<1. && abs(u)<.80){
+      float rear=1.-smoothstep(-.22,-.12,u);
+      float lu=u+dn*dn*.16+dn*mix(.018*sin(t*2.6+floor(u*9.)*1.7),.10*sin(t*12.+u*8.),rear);
+      float leg=abs(fract(lu*mix(6.,11.,rear)+.25)-.5)*2.;
+      float knee=.75+.5*exp(-pow((dn-.48)*9.,2.));
+      c+=shell*smoothstep(.26+blur*.6,.05,leg+dn*.10)*(1.-dn)*mix(.55,.62+.22*sin(t*12.+u*8.),rear)*knee;
+    }
+    if(u>.90 && u<1.55){ float q=u-.90, f1=(1.-smoothstep(.2,.62,q));
+      c+=shell*f1*(exp(-pow((y-.02-q*.42+q*q*.55-.03*q*sin(t*2.))*75.,2.))+.8*exp(-pow((y+.01+q*q*.35+.04*q*sin(t*1.7))*75.,2.)))*.5; }
+    if(u<-.90 && u>-1.18){ float q=-.90-u, f1=1.-smoothstep(.05,.27,q);
+      c+=shell*f1*(exp(-pow((y-q*.22)*55.,2.))+exp(-pow((y+q*.30)*55.,2.)))*.42; }
+    vec2 ey=vec2((u-.80)*.84,(y-.018)*.8); float E=length(ey)/.026;
+    c=mix(c,vec3(.03,.015,.01),smoothstep(1.3,.6,E)*.92);
+    A=m*(.24+.10*food);
+  } else if(kind==9){                                 // euglena: spins on its axis, red eyespot, one whip
+    float sp=t*(1.6+1.6*fract(ph*5.3))+ph;                              // same clock as its spiral path
+    vec2 q=vec2(p.x,p.y*(ph<3.1416?1.:-1.)); q.y+=.17*p.x*p.x-.04;   // half are mirrored
+    float u=(q.x+.12)/.72;
+    float W=.165*pow(max(0.,1.-u*u),.55)*(1.+.30*u)*mix(.45,1.,smoothstep(-1.,-.35,u))*(1.+.13*sin(u*4.-tm*1.7))+.001;
+    float yy=clamp(q.y/W,-1.,1.), turn=asin(yy), d=abs(q.y)/W, on=step(abs(u),1.), m=in_(d)*on;
+    c=green*(m*.20+ring(d,.93,.09)*on*.62);
+    c+=green*m*smoothstep(.46,.72,noise(vec2(q.x*17.,(turn-sp)*2.6+ph*3.)))*.62*(.4+.6*fine);
+    c+=pale*m*pow(.5+.5*sin(turn*7.-sp*7.+q.x*26.),8.)*.26*fine;                 // spiral ribs
+    vec2 nu=(q-vec2(-.22,0.))/vec2(.085,.07); c+=pale*m*exp(-dot(nu,nu))*.38;
+    vec2 ey=(q-vec2(.37,.085*sin(sp)))/.043; float near_=.45+.55*smoothstep(-.4,.6,cos(sp));
+    float E=exp(-dot(ey,ey)); c=mix(c,vec3(1.,.13,.05)*1.25,min(1.,E*1.3)*near_*m);
+    c+=vec3(1.,.16,.06)*exp(-dot(ey,ey)*.16)*.22*near_*m;
+    float fq=q.x-.58;                                                            // the whip that pulls it
+    if(fq>0. && fq<.62){ float wv=.17*fq*sin(fq*17.-t*15.+ph)+.05*sin(sp)*fq;
+      c+=mix(green,pale,.7)*exp(-pow((q.y-wv)*(80.-45.*blur),2.))*(1.-smoothstep(.30,.62,fq))*.62*mix(.4,1.,fine); }
+    A=m*.38;
+  } else {                                            // air bubble
+    float d=r0/.8, m=in_(d);
+    c=pale*(ring(d,.93,.06)*.5+m*pow(min(d,1.),7.)*.25);
+    vec2 g=p-vec2(-.27,.32); c+=vec3(1.)*exp(-dot(g,g)*(70.-50.*blur))*.8;
+    A=m*.08;
+  }
+  if(kind>0){ c*=1.+e*flare*1.25; float h=max(0.,1.-r0); c+=mix(green,aqua,hue)*h*h*e*flare*.42; }
+  else c*=1.+e*flare*3.;
+  if(kind>0) A=min(.86,A*2.3);                       // near-opaque dark bodies stand clear of the ink
+  o=vec4(c*1.25,A)*fade;
+}`);
+
+/* 3. Gel: soft blobs pile up into one field, so neighbours merge */
+const gel = program(`
+layout(location=0) in vec2 q; layout(location=1) in vec4 a; uniform vec2 size; out vec2 p; flat out float g;
+void main(){ p=q; g=a.w; gl_Position=vec4((a.xy+q*a.z)/size*2.-1.,0.,1.); }`,
+`in vec2 p; flat in float g; out vec4 o; void main(){ float d=max(0.,1.-dot(p,p)); o=vec4(d*d*d*g); }`);
+
+/* 4. Look at the pond through the gel */
+const lens = program(FULL, NOISE + `
+in vec2 uv; out vec4 o; uniform sampler2D scene,field; uniform vec2 size; uniform float t,bend; uniform vec4 rings[6];
+float F(vec2 u){ return texture(field,u).r; }
+void main(){
+  float u=sqrt(size.x*size.y); vec2 px=uv*size;
+  vec2 wob=vec2(noise(px/u*5.+t*.16),noise(px/u*5.+7.-t*.13))-.5;
+  vec2 g=uv+wob*.055*u/size;
+  vec2 h=vec2(u*.011)/size;
+  float f=F(g);
+  vec2 grad=vec2(F(g+vec2(h.x,0.))-F(g-vec2(h.x,0.)),F(g+vec2(0.,h.y))-F(g-vec2(0.,h.y)));
+  float inside=smoothstep(.40,.50,f), edge=exp(-pow((f-.46)*13.,2.));
+  float thick=smoothstep(.42,1.3,f);
+  vec2 off=grad*inside*(1.-thick*.6)*.17*bend;
+  float shine=0.;
+  for(int i=0;i<6;i++){ vec4 R=rings[i]; if(R.w<=0.) continue;
+    vec2 d=px-R.xy; float l=length(d)+.001, x=(l-R.z)/26., v=exp(-x*x)*R.w; off+=d/l*v*sin(x*2.2)*.028; shine+=v; }
+  vec2 s=uv-off*u/size;
+  vec3 c=vec3(texture(scene,s-off*.10).r,texture(scene,s).g,texture(scene,s+off*.10).b);
+  c=mix(c,c*1.18+vec3(.004,.006,.022),inside);                       // clear, like a drop of water
+  vec3 n=normalize(vec3(-grad*2.6,.62));
+  float lit=dot(n,normalize(vec3(-.45,.75,.45)));
+  c+=vec3(.95,.72,.80)*edge*(.05+.26*smoothstep(.1,1.,lit));
+  c+=vec3(1.,.95,.90)*pow(max(0.,lit),26.)*inside*.34;
+  c-=c*edge*.35*smoothstep(.2,-.6,lit);
+  c+=c*shine*.9;
+  vec2 q=uv-.5; c*=1.-dot(q,q)*.85;
+  c=1.-exp(-c*1.65);
+  c+=(hash(px+fract(t)*61.)-.5)/160.;
+  o=vec4(c,1.);
+}`);
+
+/* Buffers and targets */
+const quad = gl.createBuffer(), inst = gl.createBuffer(), gooBuf = gl.createBuffer();
+const vaoFull = gl.createVertexArray(), vaoLife = gl.createVertexArray(), vaoGoo = gl.createVertexArray();
+gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW);
+const attr = (vao, buf, stride, list) => {
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  if (buf) gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  for (const [loc, n, at] of list) { gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, stride*4, at*4); gl.vertexAttribDivisor(loc, 1); }
+};
+attr(vaoFull, null, 0, []);
+attr(vaoLife, inst, 11, [[1,4,0],[2,4,4],[3,3,8]]);
+attr(vaoGoo, gooBuf, 4, [[1,4,0]]);
+
+const target = () => ({t: gl.createTexture(), f: gl.createFramebuffer(), w: 0, h: 0});
+const scene = target(), field = target(), cloud = target();
+const sim = {}; for (const k of ['vel','vel2','prs','prs2','crl','ink','ink2','map','map2']) sim[k] = target();
+const shape = (o, w, h, half) => {
+  o.w = w; o.h = h;
+  gl.bindTexture(gl.TEXTURE_2D, o.t);
+  if (half && deep) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+  else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR);
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, o.f);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, o.t, 0);
+};
+
+/* The world: x,y,z with the viewer at z=0 */
+const FAR = 4.6, NEAR = .3, R = Math.random;
+let W = 0, H = 0, F = 1, res = 1, quality = 1, settle = 0;
+const pours = [];
+const spreadX = z => W*.56/F*z, spreadY = z => H*.56/F*z;
+const pick = () => { if (R() < TUNE.euglena) return 9; const r = R(); return r<.22?1 : r<.36?2 : r<.52?3 : r<.68?4 : r<.78?5 : r<.92?6 : 7; };
+const SIZE = [0, .115, .14, .10, .17, .30, .115, .05, .30, .125];
+const place = (o, z) => {
+  o.z = z; o.x = (R()*2-1)*spreadX(FAR); o.y = (R()*2-1)*spreadY(FAR); o.vx = o.vy = o.e = o.j = o.jv = 0;
+  if (o.kind !== 0) { o.kind = pick(); o.r = SIZE[o.kind]*(.6+R()*.85); }
+  o.hue = R(); o.ph = R()*6.28; o.a = R()*6.28; o.spin = (R()-.5)*.22;
+  return o;
+};
+const life = [], goo = [];
+const resize = () => {
+  if (!innerWidth || !innerHeight) return;
+  const first = !W, ox = W/F, oy = H/F;
+  W = innerWidth; H = innerHeight; F = .9*Math.sqrt(W*H);
+  res = Math.min(devicePixelRatio || 1, 2)*quality;
+  cv.width = W*res; cv.height = H*res;
+  shape(scene, cv.width, cv.height, true);
+  shape(cloud, Math.ceil(cv.width*.8), Math.ceil(cv.height*.8), true);   // clouds are soft, so they are drawn smaller
+  shape(field, Math.ceil(W/4), Math.ceil(H/4), true);
+  const cell = Math.max(3.4, Math.sqrt(W*H)/185), dye = Math.max(1.4, Math.sqrt(W*H)/520);
+  const a = Math.ceil(W/cell), b = Math.ceil(H/cell), A = Math.ceil(W/dye), B = Math.ceil(H/dye);
+  if (sim.vel.w !== a || sim.vel.h !== b) {
+    for (const k in sim) { const big = k.startsWith('ink'); shape(sim[k], big?A:a, big?B:b, true); }
+    settle = 95; pours.length = 0;
+  }
+  if (first) {
+    const deepZ = () => NEAR+(FAR-NEAR)*R();
+    for (let i = 0; i < TUNE.life; i++) life.push(place({kind:1}, deepZ()));
+    for (let i = 0; i < TUNE.specks; i++) life.push(place({kind:0, r:.005+R()*R()*.018}, deepZ()));
+    life.push({kind:8, x:0, y:0, z:2, r:.30, hue:.3, ph:0, a:0, spin:0, vx:0, vy:0, e:0, j:0, jv:0, at:5, go:-1});
+    for (let i = 0; i < TUNE.goo; i++) goo.push({x:(R()*2-1)*spreadX(3.4), y:(R()*2-1)*spreadY(3.4), z:.4+R()*3, r:.24+R()*.36, ph:R()*6.28});
+  } else for (const o of [...life, ...goo]) { o.x *= W/F/ox; o.y *= H/F/oy; }
+};
+addEventListener('resize', resize);
+resize();
+const D = new Float32Array(life.length*11), G = new Float32Array((TUNE.goo+8)*4);
+
+/* Fingers: a string of gel beads lags behind the first one */
+const held = new Map(), touches = new Map(), rings = [], beads = Array.from({length:6}, () => ({x:0, y:0}));
+let grip = 0, used = false;
+const Y = e => H-e.clientY;
+const spot = e => {
+  const o = touches.get(e.pointerId), x = e.clientX, y = Y(e);
+  touches.set(e.pointerId, {x, y, px:o?o.px:x, py:o?o.py:y, far:o?o.far+Math.hypot(x-o.x, y-o.y):0});
+  if (!o && touches.size === 1 && grip < .1) for (const b of beads) { b.x = x; b.y = y; }
+  if (!used) { used = true; hint.className = 'gone'; }
+};
+const ring = (x, y, k) => { rings.push({x, y, r:0, k}); if (rings.length > 6) rings.shift(); };
+cv.addEventListener('pointerdown', e => { spot(e); ring(e.clientX, Y(e), 1);
+  const U = Math.sqrt(W*H); soundOn(); { const U = Math.sqrt(W*H), f = plant((e.clientX-W/2)/U, (Y(e)-H/2)/U, true); f.life *= 1.25; soft(e.clientX/W, f.dye); }
+  held.set(e.pointerId, pour((e.clientX-W/2)/U, (Y(e)-H/2)/U, .35, .45, .024, dye => plunk(e.clientX/W, Y(e)/H, dye))); });
+cv.addEventListener('pointermove', e => { if (touches.has(e.pointerId) || e.movementX || e.movementY) spot(e); });
+for (const n of ['pointerup','pointercancel','pointerleave'])
+  cv.addEventListener(n, e => { held.delete(e.pointerId); if (n !== 'pointerup' || e.pointerType !== 'mouse') touches.delete(e.pointerId); });
+
+/* The scud: now and then it corkscrews across the view, bolting if touched */
+const scud = (o, dt) => {
+  if (calm || !TUNE.scudEvery) return false;
+  if (o.go < 0) {
+    if (T < o.at) return false;
+    o.go = 0; o.ox = o.oy = 0; o.ph = R()*6.28; o.e = o.j = o.jv = o.vx = o.vy = 0;
+    o.dir = (H > W ? 1.57 : 0)+(R()-.5)*1.1+(R() < .5 ? 3.1416 : 0);
+    o.th = R()*6.2832; o.surge = 1; o.side = (R()-.5)*.3;
+  }
+  /* one smooth corkscrew: full circles, always curling belly-inward. A touch only makes it hurry. */
+  o.surge += (1+Math.min(1, o.e)*1.1-o.surge)*Math.min(1, dt*2);
+  o.hue += (.30+.03*Math.sin(T*.8)-o.hue)*Math.min(1, dt*4);
+  if (o.go > 1) { o.go = -1; o.at = T+TUNE.scudEvery*(.6+R()*.8); return false; }
+  const c = Math.cos(o.dir), s = Math.sin(o.dir), half = (Math.abs(c)*W+Math.abs(s)*H)/2+220;
+  const rad = Math.min(Math.min(W, H)*.26, 170), lap = 2.7;           // circle size, seconds per circle
+  o.th -= dt*6.2832/lap*o.surge;
+  o.go += dt*o.surge*rad*2.1/lap/(2*half);                             // drifts about one diameter per circle
+  const th = o.th;
+  const along = (o.go*2-1)*half+rad*Math.cos(th), across = rad*Math.sin(th)+o.side*Math.min(W, H);
+  o.ox += o.vx*dt; o.oy += o.vy*dt;
+  o.z = 1.85-o.go*.4+.22*Math.sin(th);
+  const x = c*along-s*across, y = s*along+c*across;
+  /* face exactly along the path */
+  const drift = rad*2.1/lap, spin = -6.2832/lap*rad;
+  const fa = drift-spin*Math.sin(th), fc = spin*Math.cos(th);
+  o.a = Math.atan2(s*fa+c*fc, c*fa-s*fc);
+  o.x = x*o.z/F+o.ox; o.y = y*o.z/F+o.oy;
+  return true;
+};
+
+/* Pours: each is a wavering stream that starts in one dye and slips into another */
+const DYES = [[.02,.17,1],[.02,.17,1],[.10,.05,.85],[0,.62,.78],[.46,.05,.92],[.95,.05,.46],[0,.62,.34],[1,.50,.08]];
+const FU = new Float32Array(16), JU = new Float32Array(28), DU = new Float32Array(36), CU = new Float32Array(27), XU = new Float32Array(20), YU = new Float32Array(20);
+let pull = TUNE.center, nextPour = 0, clock = 0, trail = 0;
+const pour = (x, y, vy, dur, r, heard) => {
+  if (pours.length > 3) pours.shift();
+  const a = DYES[R()*6|0]; let b = DYES[R()*DYES.length|0]; if (a === b) b = DYES[4+(R()*4|0)];
+  if (heard) heard(a);
+  pours.push({x, y, vy, dur, r, t:0, a, b, ph:R()*6.28, lean:(R()-.5)*.16});
+  return pours[pours.length-1];
+};
+const run = (p, out, inputs, uni) => {
+  gl.useProgram(p.p); gl.uniform2f(p.u.size, W, H);
+  if (p.u.px) gl.uniform2f(p.u.px, 1/sim.vel.w, 1/sim.vel.h);
+  let i = 0; for (const k in inputs) { if (p.u[k] === undefined) continue; gl.activeTexture(gl.TEXTURE0+i); gl.bindTexture(gl.TEXTURE_2D, inputs[k].t); gl.uniform1i(p.u[k], i++); }
+  for (const k in uni) if (p.u[k] !== undefined) gl.uniform1f(p.u[k], uni[k]);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, out.f); gl.viewport(0, 0, out.w, out.h); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+};
+/* Folds come and go. Each opens, holds, and lets the ink wander off again. */
+const folds = [], wakes = [];
+const plant = (x, y, byHand) => {
+  const n = R() < .34 ? 1 : 3+(R()*R()*6|0), o = {x, y, r:(n === 1 ? .22 : .17)+R()*.13, n, g:n === 1 ? Math.PI/2+(R()-.5)*.7 : R()*6.28, t:0, life:TUNE.hold*(.7+R()*.8), spin:n === 1 ? 0 : (R()-.5)*.10, dx:(R()-.5)*.014, dy:(R()-.5)*.014, dye:DYES[R()*DYES.length|0], hand:byHand};
+  if (folds.length > 4) folds.splice(folds.findIndex(f => !f.hand) >= 0 ? folds.findIndex(f => !f.hand) : 0, 1);
+  folds.push(o); return o;
+};
+const fallow = (wide, top) => {                              // somewhere no fold is already
+  let best = null, far = -1; for (let i = 0; i < 9; i++) { const x = (R()*1.7-.85)*wide, y = (R()*1.7-.85)*top, d = Math.min(9, ...folds.map(f => Math.hypot(f.x-x, f.y-y)-f.r)); if (d > far) { far = d; best = [x, y]; } } return best;
+};
+const soft = (x, dye) => { if (!snd || muted) return; const l = Math.hypot(...dye); let v = 0, m = -1; HUES.forEach((h, j) => { const q = (h[0]*dye[0]+h[1]*dye[1]+h[2]*dye[2])/l; if (q > m) { m = q; v = j; } });
+  const at = snd.ac.currentTime+.02; for (let i = 0; i < 9; i++) grain(v, at+i*.09+R()*.05, snd.root*(i > 5 ? 4 : 2), .5+R()*.4, .05*Math.sin((i+1)*.31), x+(R()-.5)*.2, R()*4); };
+const tendFolds = (dt, wide, top, U) => {
+  if (folds.length < TUNE.folds && R() < dt*1.1) plant(...fallow(wide, top));
+  XU.fill(0); YU.fill(1);
+  for (let i = folds.length-1; i >= 0; i--) { const o = folds[i]; o.t += dt; if (o.t > o.life+2.2) { folds.splice(i, 1); continue; } o.x += o.dx*dt; o.y += o.dy*dt; o.g += o.spin*dt; }
+  folds.forEach((o, i) => { const up = Math.min(1, o.t/1.3), down = Math.max(0, Math.min(1, (o.life+2.2-o.t)/2.2)), w = up*up*(3-2*up)*down;
+    XU.set([o.x, o.y, o.r, w], i*4);
+    YU.set([o.n, o.g, TUNE.open*Math.sin(Math.min(1, o.t/o.life)*3.1416)*(o.n === 1 ? .7 : 1)*(.55+.45*Math.sin(o.t*1.9)), 0], i*4); });
+  /* visitors: never drawn, only felt. They dart, linger in a fold, take its color and leave with it. */
+  while (wakes.length < TUNE.wakes) wakes.push({x:(R()-.5)*wide, y:(R()-.5)*top, vx:0, vy:0, dye:DYES[R()*DYES.length|0], rest:R()*3, to:null, ph:R()*6.28});
+  wakes.forEach((b, i) => {
+    if (!b.to || !folds.includes(b.to)) b.to = folds[R()*folds.length|0] || null;
+    const f = b.to; if (!f) return; const dx = f.x-b.x, dy = f.y-b.y, d = Math.hypot(dx, dy)+.001; let load = 3.6;
+    if (d < f.r*.45) {                                       // circling inside: the fold repeats every small move
+      b.rest -= dt; const s = .16; b.vx += (-dy/d*s+Math.sin(clock*5+b.ph)*.10-b.vx)*Math.min(1, dt*6); b.vy += (dx/d*s+Math.cos(clock*4.3+b.ph)*.10-b.vy)*Math.min(1, dt*6); load = 8;
+      if (b.rest < 0) { b.dye = f.dye; const next = folds.filter(o => o !== f); b.to = next[R()*next.length|0] || f; b.rest = .9+R()*1.6; if (b.to !== f) b.to.dye = b.dye; }
+    } else { const s = .30+.45*Math.max(0, Math.sin(clock*2.1+b.ph)); b.vx += (dx/d*s+Math.sin(clock*3.3+b.ph*2)*.22-b.vx)*Math.min(1, dt*4); b.vy += (dy/d*s+Math.cos(clock*2.7+b.ph*3)*.22-b.vy)*Math.min(1, dt*4); }
+    b.x += b.vx*dt; b.y += b.vy*dt; JU.set([b.x, b.y, b.vx, b.vy], (4+i)*4); DU.set([b.x, b.y, .012, load], (6+i)*4); CU.set(b.dye, (6+i)*3);
+  });
+};
+const flip = k => { [sim[k], sim[k+'2']] = [sim[k+'2'], sim[k]]; };
+const simStep = (dt, pts, auto) => {
+  clock += dt; pull += (TUNE.center-pull)*Math.min(1, dt*1.2);
+  const U = Math.sqrt(W*H), top = H/U/2, wide = W/U/2;
+  if (auto && clock > nextPour) {
+    const v = .36+R()*.20, dur = 1.7+R()*1.8, fat = .032+R()*.022;
+    if (TUNE.center > .5) {                                       // from anywhere around the rim
+      const a = R()*6.2832, k = Math.min(wide/Math.abs(Math.cos(a)), top/Math.abs(Math.sin(a)))*(.72+R()*.22);
+      pour(Math.cos(a)*k, Math.sin(a)*k, v, dur, fat);
+      if (R() < .6) pour(-Math.cos(a)*k, -Math.sin(a)*k, v, dur*(.7+R()*.5), fat);      // often two at once, head on
+    } else pour((R()*1.9-.95)*wide, top*(R()*1.9-.8), v*.55, dur*.8, fat*1.1);
+    nextPour = clock+TUNE.pour*(.6+R()*.8);
+  }
+  FU.fill(0); JU.fill(0); DU.fill(0); CU.fill(0);
+  pts.slice(0, 4).forEach((p, i) => FU.set([p.x, p.y, p.vx, p.vy], i*4));
+  for (const [id, o] of held) {                                  // press and hold keeps pouring, and the stream fattens
+    const p = touches.get(id); if (!p) continue;
+    o.x = (p.x-W/2)/U; o.y = (p.y-H/2)/U; o.dur = o.t+.35; o.r = Math.min(.055, o.r+dt*.012);
+  }
+  pours.forEach((o, i) => {
+    o.t += dt; const live = Math.min(1, o.t*6)*Math.max(0, Math.min(1, (o.dur-o.t)*4));
+    /* aim along gravity, a little off true, wavering from side to side */
+    const far = Math.hypot(o.x, o.y)+1e-4, near = Math.min(1, far/.12), aim = pull > .5 ? Math.atan2(-o.y, -o.x) : -Math.PI/2;
+    const ax = Math.cos(aim+o.lean*2.2), ay = Math.sin(aim+o.lean*2.2), wob = .018*Math.sin(o.t*5+o.ph), go = o.vy*live*(pull > .5 ? near : 1);
+    const x = o.x-ay*wob, y = o.y+ax*wob, m = .5+.5*Math.sin(o.t*3.1+o.ph);
+    if (live > 0) JU.set([x, y, ax*go, ay*go], i*4);
+    DU.set([x, y, o.r, 11*live], i*4);
+    CU.set(o.a.map((v, j) => v+(o.b[j]-v)*m*m), i*3);
+  });
+  for (let i = pours.length-1; i >= 0; i--) if (pours[i].t > pours[i].dur) pours.splice(i, 1);
+  tendFolds(dt, wide, top, U);
+  /* a moving finger leaves a thin thread of ink */
+  pts.slice(0, 2).forEach((p, i) => {
+    const sp = Math.hypot(p.vx, p.vy); if (sp < 30) return;
+    trail += dt*.35; const c = DYES[2+(trail%6|0)];
+    DU.set([(p.x-W/2)/U, (p.y-H/2)/U, .016, Math.min(5, sp*.012)], (4+i)*4); CU.set(c, (4+i)*3);
+  });
+  gl.disable(gl.BLEND); gl.bindVertexArray(vaoFull);
+  run(curlP, sim.crl, {vel:sim.vel});
+  gl.useProgram(pushP.p); gl.uniform4fv(pushP.u['fing[0]'], FU); gl.uniform4fv(pushP.u['jet[0]'], JU); for (const q of [divP, inkP, mapP, pushP]) { gl.useProgram(q.p); gl.uniform4fv(q.u['fold[0]'], XU); gl.uniform4fv(q.u['foldB[0]'], YU); }
+  run(pushP, sim.vel2, {vel:sim.vel, ink:sim.ink, crl:sim.crl}, {t:clock, dt, sink:TUNE.sink, curl:TUNE.curl, center:pull, orbit:TUNE.orbit}); flip('vel');
+  run(divP, sim.crl, {vel:sim.vel, ink:sim.ink}, {swell:TUNE.swell});
+  for (let i = 0; i < 16; i++) { run(presP, sim.prs2, {prs:sim.prs, crl:sim.crl}, {keep:i ? 1 : .8}); flip('prs'); }
+  run(freeP, sim.vel2, {vel:sim.vel, prs:sim.prs}); flip('vel');
+  gl.useProgram(inkP.p); gl.uniform4fv(inkP.u['drop[0]'], DU); gl.uniform3fv(inkP.u['tint[0]'], CU);
+  run(inkP, sim.ink2, {vel:sim.vel, ink:sim.ink}, {t:clock, dt, linger:TUNE.linger, swell:TUNE.swell, center:pull}); flip('ink');
+  run(mapP, sim.map2, {vel:sim.vel, ink:sim.map}, {dt, center:pull}); flip('map');
+};
+const stirInk = (dt, pts, go) => {
+  if (!deep) return;
+  for (; settle > 0; settle--) simStep(.035, [], true);        // so a cloud is already blooming when you arrive
+  if (go || pts.length) simStep(dt, pts, go);
+};
+
+/* ---- Sound: the water plays it ----
+   Four dyes are four drone voices. Each is also a bank of grains. A coarse 8 x 8 reading of the fluid
+   decides which dye a grain takes, how long it is, how far it bends and where it sits. */
+const probe = target(), PW = 16, PH = 8, seen = new Uint8Array(PW*PH*4);
+const probeP = program(FULL, SIM + `void main(){
+  float right=step(.5,uv.x); vec2 u=vec2(fract(uv.x*2.),uv.y); vec4 a=vec4(0.); vec2 v=vec2(0.); float w=0.;
+  for(int i=0;i<4;i++){ vec2 q=u+(vec2(float(i%2),float(i/2))-.5)*.06; vec4 k=texture(ink,q); a+=k*.25; v+=texture(vel,q).xy*.25; w+=abs(texture(prs,q).r)*0.; }
+  vec2 e=vec2(.03,0.); float c=(texture(vel,u+e).y-texture(vel,u-e).y)-(texture(vel,u+e.yx).x-texture(vel,u-e.yx).x);
+  o=right<.5?a/(1.+a):vec4(v*.8+.5,c*.9+.5,1.); }`);
+gl.bindTexture(gl.TEXTURE_2D, probe.t); shape(probe, PW, PH, false);
+const pbo = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, seen.length, gl.STREAM_READ); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+let fence = null, sinceLook = 0;
+const HUES = [[.02,.17,1],[0,.65,.62],[.46,.05,.92],[1,.26,.30]].map(c => { const l = Math.hypot(...c); return c.map(v => v/l); });
+const cells = Array.from({length:64}, (_, i) => ({x:(i%8+.5)/8, y:((i>>3)+.5)/8, d:0, vx:0, vy:0, sp:0, cu:0, voice:0}));
+const water = {speed:0, curl:0, dens:0, voice:[0,0,0,0], vsp:[0,0,0,0], pan:[0,0,0,0]};
+const look = () => {
+  if (fence) {
+    const st = gl.clientWaitSync(fence, 0, 0);
+    if (st === gl.TIMEOUT_EXPIRED) return;
+    gl.deleteSync(fence); fence = null;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, seen); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const V = [0,0,0,0], S = [0,0,0,0], P = [0,0,0,0]; let sp = 0, cu = 0, de = 0;
+    for (const [i, c] of cells.entries()) {
+      const at = ((i>>3)*PW+i%8)*4, bt = at+32, un = v => { v /= 255; return v/(1.004-v); };
+      const R_ = un(seen[at]), G_ = un(seen[at+1]), B_ = un(seen[at+2]); c.d = un(seen[at+3]);
+      c.vx = (seen[bt]/255-.5)/.8; c.vy = (seen[bt+1]/255-.5)/.8; c.cu = (seen[bt+2]/255-.5)/.9; c.sp = Math.hypot(c.vx, c.vy);
+      const l = Math.hypot(R_, G_, B_)+1e-4; let best = -1;
+      HUES.forEach((h, j) => { const m = (h[0]*R_+h[1]*G_+h[2]*B_)/l; if (m > best) { best = m; c.voice = j; } });
+      V[c.voice] += c.d; S[c.voice] += c.d*c.sp; P[c.voice] += c.d*(c.x*2-1);
+      sp += c.sp/64; cu += Math.abs(c.cu)/64; de += c.d/64;
+    }
+    const ease = (a, b, k) => a+(b-a)*k;
+    water.speed = ease(water.speed, sp, .3); water.curl = ease(water.curl, cu, .3); water.dens = ease(water.dens, de, .3);
+    for (let j = 0; j < 4; j++) {
+      water.voice[j] = ease(water.voice[j], Math.min(1, V[j]/(j ? 3 : 8)), .22);
+      water.vsp[j] = ease(water.vsp[j], S[j]/(V[j]+.05), .25); water.pan[j] = ease(water.pan[j], P[j]/(V[j]+.3), .2);
+    }
+  }
+  gl.disable(gl.BLEND); gl.bindVertexArray(vaoFull);
+  run(probeP, probe, {vel:sim.vel, ink:sim.ink, prs:sim.prs}, {});
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.readPixels(0, 0, PW, PH, gl.RGBA, gl.UNSIGNED_BYTE, 0); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
+};
+
+/* Raw material: four 4-second drones that loop without a seam, built from slowly beating partials */
+const SR = 32000, LEN = SR*4, BASE = 73.42, RATIO = [1, 1.5, 2.25, 2.5];
+const TIMBRE = [
+  {n:12, tilt:1.25, odd:.75, form:260, wide:260, air:.10},    // sapphire: warm, low, hollow
+  {n:9,  tilt:1.05, odd:.35, form:900, wide:700, air:.16},    // turquoise: glassy
+  {n:12, tilt:1.10, odd:1,   form:640, wide:300, air:.22},    // violet: a breathy vowel
+  {n:10, tilt:1.00, odd:.9,  form:1150, wide:600, air:.14}    // magenta and gold: bowed, bright
+];
+const raw = TIMBRE.map((m, v) => {
+  const ch = [new Float32Array(LEN), new Float32Array(LEN)], f0 = BASE*RATIO[v];
+  const sine = (f, a) => { f = Math.round(f*4)/4; const w = 2*Math.PI*f/SR, cw = Math.cos(w), sw = Math.sin(w);
+    for (const c of ch) { let ph = R()*6.2832, x = Math.cos(ph)*a, y = Math.sin(ph)*a; for (let i = 0; i < LEN; i++) { c[i] += y; const t = x*cw-y*sw; y = x*sw+y*cw; x = t; } } };
+  for (let k = 1; k <= m.n; k++) {
+    const f = f0*k, g = Math.pow(k, -m.tilt)*(k%2 ? 1 : m.odd)*(.35+Math.exp(-(((f-m.form)/m.wide)**2)));
+    sine(f, g*.6); sine(f+.25+R()*.5, g*.4); sine(f-.25-R()*.75, g*.4);
+    for (let q = 0; q < 3; q++) sine(f+(R()-.5)*26, g*m.air);
+  }
+  let top = 0; for (const c of ch) for (let i = 0; i < LEN; i++) top = Math.max(top, Math.abs(c[i]));
+  for (const c of ch) for (let i = 0; i < LEN; i++) c[i] *= .7/top;
+  return ch;
+});
+
+let snd = null, wanted = false, muted = false;
+const button = document.getElementById('sound');
+const makeSound = () => {
+  const ac = new (window.AudioContext || window.webkitAudioContext)({latencyHint:'playback'}), now = ac.currentTime;
+  const node = (n, set = {}) => { for (const k in set) n[k].value !== undefined ? n[k].value = set[k] : n[k] = set[k]; return n; };
+  const G_ = v => node(ac.createGain(), {gain:v});
+  const master = G_(0), limit = node(ac.createDynamicsCompressor(), {threshold:-14, knee:16, ratio:5, attack:.012, release:.35});
+  const low = ac.createBiquadFilter(); low.type = 'highpass'; low.frequency.value = 34;
+  master.connect(low); low.connect(limit); limit.connect(ac.destination);
+  /* a long, darkening room */
+  const secs = 5.5, ir = ac.createBuffer(2, ac.sampleRate*secs|0, ac.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); let y = 0;
+    for (let i = 0; i < d.length; i++) { const t = i/d.length; y += ((R()*2-1)-y)*(.55*Math.exp(-t*3.2)+.035); d[i] = y*Math.exp(-t*5.2)*Math.min(1, i/(ac.sampleRate*.03)); } }
+  const room = ac.createConvolver(); room.buffer = ir; const wet = G_(.95), dry = G_(.62), bus = G_(1);
+  bus.connect(dry); dry.connect(master); bus.connect(room); room.connect(wet); wet.connect(master);
+  const echo = node(ac.createDelay(2), {delayTime:.47}), fb = G_(.42), damp = ac.createBiquadFilter(); damp.frequency.value = 1500;
+  const send = G_(.5); send.connect(echo); echo.connect(damp); damp.connect(fb); fb.connect(echo); damp.connect(bus);
+  const voices = raw.map((ch, v) => {
+    const b = ac.createBuffer(2, LEN, SR); ch.forEach((d, c) => b.copyToChannel(d, c));
+    const tone = ac.createBiquadFilter(); tone.type = 'lowpass'; tone.frequency.value = 300; tone.Q.value = 1.1;
+    const level = G_(0), pan = ac.createStereoPanner ? ac.createStereoPanner() : G_(1);
+    tone.connect(level); level.connect(pan); pan.connect(bus);
+    const loops = [0, 1].map(i => { const n = ac.createBufferSource(); n.buffer = b; n.loop = true; n.playbackRate.value = 1+i*.0035; n.connect(tone); n.start(now, R()*4); return n; });
+    const grain = G_(1.25); grain.connect(bus); grain.connect(send);
+    return {b, tone, level, pan, loops, grain};
+  });
+  /* water rushing past */
+  const nb = ac.createBuffer(1, ac.sampleRate*3, ac.sampleRate), nd = nb.getChannelData(0); let br = 0; for (let i = 0; i < nd.length; i++) { br += ((R()*2-1)-br)*.12; nd[i] = br*2.2; }
+  const rush = ac.createBufferSource(); rush.buffer = nb; rush.loop = true; const rf = ac.createBiquadFilter(); rf.type = 'bandpass'; rf.Q.value = .9; rf.frequency.value = 300; const rg = G_(0);
+  rush.connect(rf); rf.connect(rg); rg.connect(bus); rush.start();
+  return {ac, master, bus, send, voices, rf, rg, next:now+.1, blip:now+1, root:1, turn:now+38, scan:[0,1,2,3]};
+};
+const ROOTS = [1, 2/3, 3/4, 1, 5/6, 9/8*2/3];
+/* one grain: a soft-edged sliver of a drone */
+const grain = (v, at, rate, dur, amp, x, pos) => {
+  const {ac, voices} = snd, n = ac.createBufferSource(), g = ac.createGain(), p = ac.createStereoPanner ? ac.createStereoPanner() : ac.createGain();
+  n.buffer = voices[v].b; n.loop = true; n.playbackRate.value = rate;
+  g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(amp, at+dur*.42); g.gain.linearRampToValueAtTime(0, at+dur);
+  if (p.pan) p.pan.value = Math.max(-1, Math.min(1, x*2-1))*.85;
+  n.connect(g); g.connect(p); p.connect(voices[v].grain); n.start(at, ((pos%4)+4)%4); n.stop(at+dur+.02);
+};
+/* a bubble: a tiny tone that rises as it shrinks */
+const bubble = (at, f, amp, x, len = .09, up = 1.7) => {
+  const {ac, bus, send} = snd, n = ac.createOscillator(), g = ac.createGain(), p = ac.createStereoPanner ? ac.createStereoPanner() : ac.createGain();
+  n.frequency.setValueAtTime(f, at); n.frequency.exponentialRampToValueAtTime(f*up, at+len);
+  g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(amp, at+.006); g.gain.exponentialRampToValueAtTime(.0001, at+len*1.6);
+  if (p.pan) p.pan.value = (x*2-1)*.85; n.connect(g); g.connect(p); p.connect(bus); p.connect(send); n.start(at); n.stop(at+len*1.7);
+};
+const plunk = (x, y, dye) => {
+  if (!snd || muted) return;
+  const l = Math.hypot(...dye); let v = 0, best = -1; HUES.forEach((h, j) => { const m = (h[0]*dye[0]+h[1]*dye[1]+h[2]*dye[2])/l; if (m > best) { best = m; v = j; } });
+  const at = snd.ac.currentTime+.01, oct = [1, 1, 2, 2, 4][Math.min(4, y*5|0)], f = BASE*RATIO[v]*snd.root*oct*2;
+  bubble(at, f*.72, .20, x, .34, 1/.72);                                  // the drop itself, settling onto the note
+  for (let i = 0; i < 16; i++) grain(v, at+.03+i*i*.006+R()*.03, snd.root*oct*(R() < .3 ? 2 : 1)*(1+(R()-.5)*.012), .16+i*.035, .13*(1-i/20), x+(R()-.5)*.3, R()*4);
+};
+const play = (pts) => {
+  if (!snd || snd.ac.state !== 'running') return;
+  const {ac, voices} = snd, t = ac.currentTime, W_ = water;
+  if (t > snd.turn) { snd.root = ROOTS[R()*ROOTS.length|0]; snd.turn = t+30+R()*25; }        // the whole chord drifts to a new floor
+  voices.forEach((o, v) => {
+    const d = W_.voice[v], sp = Math.min(1, W_.vsp[v]*2.4), k = .5;
+    o.level.gain.setTargetAtTime(muted ? 0 : (v ? .05 : .07)+.30*Math.pow(d, .7)/(1+v*.22), t, k);
+    o.tone.frequency.setTargetAtTime(170+130*v+2600*Math.pow(sp, 1.4)+900*d, t, .28);
+    if (o.pan.pan) o.pan.pan.setTargetAtTime(Math.max(-.7, Math.min(.7, W_.pan[v])), t, .8);
+    const bend = 1+Math.sin(t*(.31+v*.13)+v)*Math.min(.011, W_.curl*.05);
+    o.loops.forEach((n, i) => n.playbackRate.setTargetAtTime(snd.root*bend*(1+i*(.0025+W_.curl*.012)), t, 2.6));
+  });
+  snd.rg.gain.setTargetAtTime(Math.min(.16, W_.speed*W_.speed*2.2+W_.curl*.05), t, .35);
+  snd.rf.frequency.setTargetAtTime(180+W_.speed*2600, t, .3);
+  if (snd.next < t) snd.next = t+.02;
+  const finger = pts[0], fs = finger ? Math.min(1, Math.hypot(finger.vx, finger.vy)/500) : 0;
+  let total = 0; for (const c of cells) total += c.w = c.d*(.25+c.sp*3)+.004;
+  while (snd.next < t+.14) {
+    let q = R()*total, c = cells[0]; for (const k of cells) { q -= k.w; if (q <= 0) { c = k; break; } }
+    let x = c.x+(R()-.5)*.12, sp = Math.min(1, c.sp*2.2), v = c.voice, pos;
+    if (finger && R() < .35+.5*fs) { x = finger.x/W; sp = Math.max(sp, fs); v = cells[Math.min(63, (Math.min(7, Math.max(0, finger.y/H*8|0))*8+Math.min(7, Math.max(0, x*8|0))))].voice; pos = x*4+R()*.08; }   // scrubbing
+    else { snd.scan[v] += .004+c.sp*.05; pos = snd.scan[v]+(R()-.5)*(.05+sp*.7); }
+    const high = R(), oct = high < .12 ? .5 : high < .52 ? 1 : high < .82 ? 2 : high < .93 ? 3 : 4;
+    const bend = 1+c.cu*.030+(R()-.5)*(.003+sp*.010), dur = .50-.36*sp+R()*.16;
+    grain(v, snd.next, snd.root*oct*bend, dur, (.05+.10*Math.min(1, c.d))/(oct > 2 ? 2.4 : oct > 1 ? 1.4 : 1), x, pos);
+    snd.next += (.030+R()*.055)/(TUNE.grains*(.55+Math.min(1.5, W_.speed*5+W_.dens*.8)+fs*.8));
+  }
+  if (t > snd.blip) {
+    const c = cells[R()*64|0], a = Math.abs(c.cu);
+    if (R() < a*3+c.d*.12) { const n = 1+(R()*3|0), f = BASE*RATIO[c.voice]*snd.root*(R() < .5 ? 4 : 8); for (let i = 0; i < n; i++) bubble(t+.02+i*(.05+R()*.06), f*(1+i*.12), .035*TUNE.bubbles*(.5+R()), c.x, .04+R()*.06, 1.4+R()*.6); }
+    snd.blip = t+.09+R()*.28;
+  }
+};
+const soundOn = () => {
+  if (muted) return;
+  try { if (!snd) snd = makeSound(); } catch (e) { return; }
+  if (snd.ac.state !== 'running') snd.ac.resume().catch(() => {});
+  if (!wanted) { wanted = true; snd.master.gain.setTargetAtTime(TUNE.volume, snd.ac.currentTime+.05, 1.1); button.setAttribute('aria-pressed', 'true'); }
+};
+button.addEventListener('click', () => {
+  if (wanted) { muted = true; wanted = false; snd.master.gain.setTargetAtTime(0, snd.ac.currentTime, .15); button.setAttribute('aria-pressed', 'false'); }
+  else { muted = false; soundOn(); }
+});
+for (const n of ['pointerup', 'touchend', 'click']) cv.addEventListener(n, soundOn);        // phones only allow sound from a finished tap
+document.addEventListener('visibilitychange', () => { if (snd) document.hidden ? snd.ac.suspend() : wanted && snd.ac.resume(); });
+
+/* the measured water at any point on screen, so what floats in it goes where it goes */
+const current = (x, y) => {
+  const a = Math.max(0, Math.min(6.999, x/W*8-.5)), b = Math.max(0, Math.min(6.999, y/H*8-.5)), i = a|0, j = b|0, p = a-i, q = b-j;
+  const m = k => (cells[j*8+i][k]*(1-p)+cells[j*8+i+1][k]*p)*(1-q)+(cells[j*8+8+i][k]*(1-p)+cells[j*8+9+i][k]*p)*q;
+  return [m('vx'), m('vy'), m('d')];
+};
+
+const RU = new Float32Array(24);
+let last = 0, T = 0, trip = 0, slow = 0, wait = 3;
+const frame = now => {
+  requestAnimationFrame(frame);
+  const raw = Math.min(.1, (now-last)/1000 || .016); last = now;
+  const dt = Math.min(raw, .04), go = calm ? 0 : 1;
+  T += dt;
+
+  /* Drop resolution a notch if the device is struggling */
+  slow = slow*.97+raw*.03; wait -= raw;
+  if (wait < 0 && slow > .025 && quality > .5) { quality *= .82; wait = 2.5; slow = .016; resize(); }
+
+  /* Thick water: forward speed swells and sags */
+  const push = TUNE.speed*go*(1+TUNE.surge*Math.sin(T*.55)+TUNE.surge*.4*Math.sin(T*1.27+1));
+  trip += push*dt;
+  const roll = go*.10*Math.sin(T*.07), cr = Math.cos(roll), sr = Math.sin(roll);
+  const ex = W*(.5+go*.07*Math.sin(T*.11)), ey = H*(.52+go*.05*Math.cos(T*.09));
+
+  const pts = [...touches.values()];
+  for (const p of pts) {
+    const cap = v => Math.max(-500, Math.min(500, v));
+    p.vx = cap((p.x-p.px)/dt); p.vy = cap((p.y-p.py)/dt);
+    if (p.far > 110) { ring(p.x, p.y, .55); p.far = 0; }
+  }
+  for (const g of rings) { g.r += dt*230; g.k *= Math.exp(-dt*1.5); }
+  while (rings.length && rings[0].k < .02) rings.shift();
+
+  life.sort((a, b) => b.z-a.z);
+  const rr = TUNE.reach*TUNE.reach;
+  let n = 0;
+  for (const o of life) {
+    if (o.kind === 8) { if (!scud(o, dt)) continue; }
+    else { o.z -= push*dt; if (o.z < NEAR) place(o, FAR); }
+    const drag = Math.exp(-dt*1.5); o.vx *= drag; o.vy *= drag;
+    /* each kind has its own way of getting about */
+    const pace = 1.6+1.6*((o.ph*5.3)%1);         // each euglena keeps its own tempo (same sum in the shader)
+    const k = o.kind, beat = Math.sin(T*1.5+o.ph*3), pep = go*TUNE.pep;
+    const swim = pep*(k === 1 ? .05+.13*Math.max(0, beat)**3        // paramecium: glides, then darts
+      : k === 3 ? .075*Math.sin(T*.6+o.ph)                          // diatom: slides back and forth
+      : k === 9 ? .030*pace : k === 5 ? .03 : k === 6 ? .03*beat : k === 4 ? .02+.02*beat : k ? .02 : .012);
+    const turn = k === 1 ? Math.sin(T*.7+o.ph)*.9 : k === 6 ? .35*Math.sin(T*.4+o.ph) : k ? .12*Math.sin(T*.5+o.ph) : 1.2*Math.sin(T+o.ph);
+    o.a += (o.spin+turn*TUNE.pep)*dt*go;
+    o.x += (Math.cos(o.a)*swim+o.vx)*dt; o.y += (Math.sin(o.a)*swim+o.vy)*dt;
+    /* euglena: loops along a loose spring, steering gently toward the light */
+    let face = o.a, ox = 0, oy = 0;
+    if (k === 9) {
+      const off = Math.hypot(o.x, o.y), to = Math.atan2(-o.y, -o.x)-o.a;
+      if (off > .35) o.a += Math.atan2(Math.sin(to), Math.cos(to))*.22*dt*go;
+      const hand = o.ph < 3.1416 ? 1 : -1;   // half circle one way, half the other
+      const th = -hand*(go*T*pace+o.ph), rad = .11*(.8+.4*o.hue), spin = -hand*pace*rad*go, ride = .030*pace*pep+1e-4;
+      const ca = Math.cos(o.a), sa = Math.sin(o.a);
+      const al = rad*Math.cos(th), ac = rad*Math.sin(th);
+      ox = ca*al-sa*ac; oy = sa*al+ca*ac;
+      const fa = ride-spin*Math.sin(th), fc = spin*Math.cos(th);
+      face = Math.atan2(sa*fa+ca*fc, ca*fa-sa*fc);
+    }
+    /* springy bodies: poke one and it wobbles until it settles */
+    o.jv += (-95*o.j-3.4*o.jv)*dt; o.j = Math.max(-1, Math.min(1, o.j+o.jv*dt));
+    /* syrupy sway that travels through the depth of the water */
+    const X = o.x+ox+go*.07*Math.sin(T*.5+o.z*2.1+o.y*1.3), Q = o.y+oy+go*.07*Math.cos(T*.43+o.z*1.8+o.x*1.5);
+    const s = F/o.z, x = ex+(X*cr-Q*sr)*s, y = ey+(X*sr+Q*cr)*s;
+    o.e *= Math.exp(-dt*1.1);
+    const size = Math.max(o.kind ? 2 : 1.3, o.r*s);
+    if (x < -size || x > W+size || y < -size || y > H+size) continue;
+    if (go) {
+      const U = Math.sqrt(W*H), [vx, vy, d] = current(x, y);
+      const px = (x-W/2)/U, py = (y-H/2)/U;
+      o.x += (vx+(-px*.13-py*.07)*pull)*U/s*dt*.9; o.y += (vy+(-py*.13+px*.07)*pull)*U/s*dt*.9;
+      o.e = Math.max(o.e, Math.min(.8, Math.hypot(vx, vy)*1.6*Math.min(1, d*2)));      // they catch the light inside a cloud
+    }
+
+    const body = k ? size*.45 : 0;
+    for (const p of pts) {
+      const dx = x-p.x, dy = y-p.y, d = Math.max(0, Math.hypot(dx, dy)-body), near = Math.exp(-d*d/rr*1.6);
+      if (near < .02) continue;
+      o.e += (1-o.e)*Math.min(1, near*dt*14);
+      o.jv += near*dt*Math.min(75, 6+Math.hypot(p.vx, p.vy)*.22)*Math.cos(o.a*2);
+      o.vx += (p.vx*.55-dy*.5)*near*dt*1.8/s; o.vy += (p.vy*.55+dx*.5)*near*dt*1.8/s;
+    }
+    for (const g of rings) {
+      const d = (Math.hypot(x-g.x, y-g.y)-g.r)/34;
+      if (d*d < 4) o.jv += g.k*Math.exp(-d*d)*dt*46;
+      if (d*d < 4) o.e += Math.max(0, g.k*Math.exp(-d*d)-o.e)*Math.min(1, dt*12);
+    }
+
+    /* focus: sharp in the middle distance, soft up close and far away */
+    const z = o.z, blur = z < 1.05 ? Math.min(1, (1.05-z)*1.35) : Math.min(.5, Math.max(0, z-2.2)*.2);
+    const fade = Math.min(1, (z-NEAR)/.45)*Math.min(1, (FAR-z)/.9)*Math.min(1, 1.9/z)*(o.kind || z > .8 ? 1 : .5);
+    D.set([x, y, size, face+roll, o.kind, o.hue, o.ph, o.e, blur, fade, o.j], n*11); n++;
+  }
+
+  let m = 0;
+  for (const o of goo) {
+    o.z -= push*dt*1.15;
+    if (o.z < .32) { o.z = 3.4; o.x = (R()*2-1)*spreadX(3.4); o.y = (R()*2-1)*spreadY(3.4); }
+    const X = o.x+go*.13*Math.sin(T*.37+o.ph), Q = o.y+go*.13*Math.cos(T*.31+o.ph*1.7), s = F/o.z;
+    const x = ex+(X*cr-Q*sr)*s, y = ey+(X*sr+Q*cr)*s;
+    const breathe = 1+go*.13*Math.sin(T*.8+o.ph*3);
+    G.set([x, y, o.r*s*breathe, .95*Math.min(1, (o.z-.32)/.5)*Math.min(1, (3.4-o.z)/1.1)], m*4); m++;
+  }
+  grip += ((pts.length ? 1 : 0)-grip)*(1-Math.exp(-dt*(pts.length ? 5 : 1.1)));
+  beads.forEach((b, i) => {
+    const lead = i ? beads[i-1] : pts[0];
+    if (lead) { const k = 1-Math.exp(-dt*(i ? 6 : 14)); b.x += (lead.x-b.x)*k; b.y += (lead.y-b.y)*k; }
+    G.set([b.x, b.y, (82-i*8)*(.3+.7*TUNE.fingerGoo), grip*(.72-i*.05)*Math.min(1, TUNE.fingerGoo*1.2)], m*4); m++;
+  });
+  for (const p of pts) { p.px = p.x; p.py = p.y; }
+
+  /* Draw */
+  stirInk(dt, pts, go);
+  if (deep && (sinceLook += raw) > .07) { look(); sinceLook = 0; }
+  play(pts);
+  gl.disable(gl.BLEND);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, cloud.f); gl.viewport(0, 0, cloud.w, cloud.h);
+  gl.useProgram(murk.p); gl.uniform2f(murk.u.size, W, H); gl.uniform2f(murk.u.eye, ex, ey);
+  gl.uniform1f(murk.u.t, T); gl.uniform1i(murk.u.ink, 0); gl.uniform1i(murk.u.map, 1);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, sim.map.t);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, sim.ink.t);
+  gl.bindVertexArray(vaoFull); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, cloud.f); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, scene.f);
+  gl.blitFramebuffer(0, 0, cloud.w, cloud.h, 0, 0, scene.w, scene.h, gl.COLOR_BUFFER_BIT, gl.LINEAR);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, scene.f); gl.viewport(0, 0, scene.w, scene.h);
+
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+  gl.useProgram(beasts.p); gl.uniform2f(beasts.u.size, W, H); gl.uniform1f(beasts.u.t, go*T); gl.uniform1f(beasts.u.flare, TUNE.flare); gl.uniform1f(beasts.u.juice, TUNE.juice);
+  gl.bindBuffer(gl.ARRAY_BUFFER, inst); gl.bufferData(gl.ARRAY_BUFFER, D.subarray(0, n*11), gl.DYNAMIC_DRAW);
+  gl.bindVertexArray(vaoLife); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, field.f); gl.viewport(0, 0, field.w, field.h);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.blendFunc(gl.ONE, gl.ONE);
+  gl.useProgram(gel.p); gl.uniform2f(gel.u.size, W, H);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gooBuf); gl.bufferData(gl.ARRAY_BUFFER, G.subarray(0, m*4), gl.DYNAMIC_DRAW);
+  gl.bindVertexArray(vaoGoo); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, m);
+
+  gl.disable(gl.BLEND);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height);
+  gl.useProgram(lens.p); gl.uniform2f(lens.u.size, W, H); gl.uniform1f(lens.u.t, T); gl.uniform1f(lens.u.bend, TUNE.bend);
+  RU.fill(0); rings.forEach((g, i) => RU.set([g.x, g.y, g.r, g.k], i*4)); gl.uniform4fv(lens.u['rings[0]'], RU);
+  gl.uniform1i(lens.u.scene, 0); gl.uniform1i(lens.u.field, 1);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, field.t);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, scene.t);
+  gl.bindVertexArray(vaoFull); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.bindTexture(gl.TEXTURE_2D, null);
+};
+requestAnimationFrame(frame);
+cv.addEventListener('webglcontextlost', () => setTimeout(() => location.reload(), 300));
+}
+}
+</script>
+</body>
+</html>

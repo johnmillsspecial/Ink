@@ -1,2 +1,21 @@
 # Ink
-Visual panel experiments 
+
+Interactive ink-in-water pieces. Touch, drag, and stir: currents carry the ink, and each piece reacts to your hands. They are made for phones, and work in any modern browser.
+
+**Gallery:** https://johnmillsspecial.github.io/ink/
+
+Each piece is a single self-contained HTML file in its own folder, with no build step and no outside dependencies.
+
+| | Piece | |
+|---|---|---|
+| <img src="previews/pond-drift.jpg" width="120" alt="Pond drift"> | **[Pond drift](https://johnmillsspecial.github.io/ink/pond-drift/)** | Pond life drifting through green water. |
+| <img src="previews/drift.jpg" width="120" alt="Ink drift"> | **[Ink drift](https://johnmillsspecial.github.io/ink/drift/)** | Marbled currents with creatures carried along. |
+| <img src="previews/bloom.jpg" width="120" alt="Ink bloom"> | **[Ink bloom](https://johnmillsspecial.github.io/ink/bloom/)** | Ink blooming and folding in dark water. |
+| <img src="previews/planet.jpg" width="120" alt="Ink planet"> | **[Ink planet](https://johnmillsspecial.github.io/ink/planet/)** | Ink that gathers into a world. |
+| <img src="previews/star.jpg" width="120" alt="Ink star"> | **[Ink star](https://johnmillsspecial.github.io/ink/star/)** | A burning sphere of moving ink. |
+| <img src="previews/mirror.jpg" width="120" alt="Ink mirror"> | **[Ink mirror](https://johnmillsspecial.github.io/ink/mirror/)** | Ink folded into bilateral symmetry. |
+| <img src="previews/garden.jpg" width="120" alt="Ink garden"> | **[Ink garden](https://johnmillsspecial.github.io/ink/garden/)** | Flowers rising out of the ink. In progress. |
+| <img src="previews/wilds.jpg" width="120" alt="Ink wilds"> | **[Ink wilds](https://johnmillsspecial.github.io/ink/wilds/)** | Dense growth tangled in the currents. |
+| <img src="previews/folds.jpg" width="120" alt="Ink folds"> | **[Ink folds](https://johnmillsspecial.github.io/ink/folds/)** | Soft folds of smoke-like ink. |
+
+Made by John Mills, directing Claude Code.
