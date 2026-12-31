@@ -18,6 +18,6 @@ Each piece is a single self-contained HTML file in its own folder, with no build
 | <img src="previews/wilds.jpg" width="120" alt="Ink wilds"> | **[Ink wilds](https://johnmillsspecial.github.io/ink/wilds/)** | Dense growth tangled in the currents. |
 | <img src="previews/folds.jpg" width="120" alt="Ink folds"> | **[Ink folds](https://johnmillsspecial.github.io/ink/folds/)** | Soft folds of smoke-like ink. |
 | <img src="previews/dayglo.jpg" width="120" alt="Ink mirror dayglo"> | **[Ink mirror dayglo](https://johnmillsspecial.github.io/ink/dayglo/)** | Zebra-striped inkblots on hot fuchsia. |
-| <img src="previews/puke-wall.jpg" width="120" alt="Puke wall"> | **[Puke wall](https://johnmillsspecial.github.io/ink/puke-wall/)** | Striped ink clenching to a loop that never drops. |
+| <img src="previews/puke-wall.jpg" width="120" alt="Puke wall"> | **[Puke wall](https://johnmillsspecial.github.io/ink/puke-wall/)** | Striped ink swelling with a choir of drones. |
 
 Made by John Mills, directing Claude Code.
