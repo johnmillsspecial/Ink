@@ -58,6 +58,8 @@ const TUNE = {
   march: 1,         // stripes that pass on every swell
   chord: 6,         // swells before the harmony moves
   hush: .10,        // how loud the voices are when the screen is empty
+  chorus: 1,        // how wide and liquid the voices are (0 = dry)
+  halo: 1,          // overtones glowing above the voices (0 = none)
   volume: .8,
   grains: 1,        // how many grains fly at once
   bubbles: .5       // little liquid blips where the water curls tightly
@@ -624,22 +626,41 @@ const look = () => {
 let snd = null, wanted = false, muted = false;
 const button = document.getElementById('sound');
 /* semitones above a low D. the bottom stays put and the top moves by small steps, like singers do */
-const CHORDS = [[0,7,12,19,24,28,31,36], [0,7,12,21,24,29,33,38], [0,7,12,19,26,28,33,37], [0,7,12,21,26,28,31,40]];
-const pitch = n => 73.42*Math.pow(2, n/12);
+const CHORDS = [[0,7,12,19,24,28,31,36], [0,7,12,21,24,29,33,38], [0,7,12,19,26,28,33,35], [0,7,12,21,26,28,31,40]];
+/* pure tuning, not piano tuning: every note is a whole-number ratio of the low D, so the harmonics lock together */
+const PURE = [1, 16/15, 9/8, 6/5, 5/4, 4/3, 45/32, 3/2, 8/5, 5/3, 9/5, 15/8], LOW = 73.42;
+const pitch = n => LOW*PURE[n%12]*Math.pow(2, Math.floor(n/12));
+const OVER = [8, 9, 10, 12, 15, 16, 18, 20, 24, 30];        // which harmonics of the low D glow
 const makeSound = () => {
   const ac = new (window.AudioContext || window.webkitAudioContext)({latencyHint:'playback'}), now = ac.currentTime;
   const G_ = v => { const g = ac.createGain(); g.gain.value = v; return g; }, F_ = (type, f, q = .7) => { const b = ac.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
   const P_ = v => { if (!ac.createStereoPanner) return G_(1); const p = ac.createStereoPanner(); p.pan.value = v; return p; };
   const master = G_(0), limit = ac.createDynamicsCompressor(); limit.threshold.value = -12; limit.knee.value = 12; limit.ratio.value = 5; limit.attack.value = .02; limit.release.value = .4;
-  master.connect(limit); limit.connect(ac.destination);
+  const out = G_(.8); master.connect(out); out.connect(limit); limit.connect(ac.destination);
   /* the mouth: everyone sings through the same four resonances */
-  const throat = G_(1.9), mouth = [[330,5,1],[800,7,.5],[2600,9,.10],[3500,9,.05]].map(([f, q, v]) => { const b = F_('bandpass', f, q), g = G_(v); throat.connect(b); b.connect(g); return {b, g}; });
+  const throat = G_(1.15), mouth = [[330,5,1],[800,7,.5],[2600,9,.10],[3500,9,.05]].map(([f, q, v]) => { const b = F_('bandpass', f, q), g = G_(v); throat.connect(b); b.connect(g); return {b, g}; });
   const chest = F_('lowpass', 420, .5), body = G_(.30), choir = G_(.8); throat.connect(chest); chest.connect(body); body.connect(choir); for (const m of mouth) m.g.connect(choir);
-  /* the room: six seconds of stone */
-  const len = ac.sampleRate*6|0, ir = ac.createBuffer(2, len, ac.sampleRate);
+  /* the room: eight seconds of stone */
+  const len = ac.sampleRate*8|0, ir = ac.createBuffer(2, len, ac.sampleRate);
   for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); let lp = 0;
     for (let i = 0; i < len; i++) { const u = i/len; lp += ((R()*2-1)-lp)*(.60-.48*u); d[i] = lp*Math.min(1, i/(ac.sampleRate*.04))*Math.exp(-u*6.5); } }
-  const room = ac.createConvolver(); room.buffer = ir; const wet = G_(.95), dry = G_(.42); choir.connect(room); room.connect(wet); wet.connect(master); choir.connect(dry); dry.connect(master);
+  const room = ac.createConvolver(); room.buffer = ir; const wet = G_(1.05), dry = G_(.30); room.connect(wet); wet.connect(master); choir.connect(dry); dry.connect(master);
+  /* space chorus: six slowly drifting copies, three to each side. when a left one bends sharp its partner on the right bends flat */
+  const wide = G_(.40*TUNE.chorus), pre = F_('highpass', 130, .5); choir.connect(pre);
+  [[.013,.0032,.11],[.021,.0044,.17],[.031,.0026,.43]].forEach(([mid, deep, rate], i) => {
+    const lfo = ac.createOscillator(); lfo.frequency.value = rate;
+    for (const side of [-1, 1]) { const d = ac.createDelay(.1), g = G_(deep*side), p = P_(side*(1-i*.12)); d.delayTime.value = mid+(side > 0 ? .0037 : 0); lfo.connect(g); g.connect(d.delayTime); pre.connect(d); d.connect(p); p.connect(wide); }
+    lfo.start(now+i*.9);
+  });
+  wide.connect(master);
+  /* long echoes that cross from side to side and get darker as they go */
+  const el = ac.createDelay(2), er = ac.createDelay(2), dl = F_('lowpass', 1900, .4), dr = F_('lowpass', 1500, .4), fl = G_(.52), fr = G_(.52), pl = P_(-.85), pr = P_(.85), tail = G_(.26);
+  el.delayTime.value = TUNE.breath/8; er.delayTime.value = TUNE.breath/6; const intoEcho = G_(.55); wide.connect(intoEcho); intoEcho.connect(el); el.connect(dl); dl.connect(fl); fl.connect(er); er.connect(dr); dr.connect(fr); fr.connect(el); dl.connect(pl); dr.connect(pr); pl.connect(tail); pr.connect(tail); tail.connect(master); tail.connect(room);
+  const toRoom = G_(.55); choir.connect(toRoom); wide.connect(room); toRoom.connect(room);
+  /* the halo: each overtone is two pure tones, one per ear, a hair apart, so it turns slowly in your head */
+  const halo = G_(TUNE.halo), glow = OVER.map((h, i) => { const g = G_(0); g.connect(halo);
+    for (const side of [-1, 1]) { const o = ac.createOscillator(), p = P_(side*.8); o.frequency.value = LOW*h+side*(.12+.05*i); o.connect(p); p.connect(g); o.start(); } return g; });
+  halo.connect(room); const near = G_(.35); halo.connect(near); near.connect(master); const ripple = G_(.4); halo.connect(ripple); ripple.connect(el);
   /* each voice is three singers, never quite in tune with each other, each with their own vibrato */
   const voices = CHORDS[0].map((n, j) => {
     const out = G_(0), pan = P_((j%2 ? 1 : -1)*(j < 2 ? .1 : .2+j*.07)), who = []; out.connect(pan); pan.connect(throat);
@@ -649,7 +670,7 @@ const makeSound = () => {
     }
     return {out, who};
   });
-  return {ac, master, throat, mouth, voices, G_, F_, P_, t0:now+.1, chord:0, hand:0, next:0};
+  return {ac, master, throat, mouth, voices, glow, G_, F_, P_, t0:now+.1, chord:0, hand:0, next:0};
 };
 /* one swell: up slowly, down slowly, never quite to nothing */
 const swellAt = b => .5-.5*Math.cos(b*6.2832);
@@ -670,6 +691,9 @@ const play = pts => {
     const level = (j < 5 ? TUNE.hush : 0)+.5*joined+.4*here*(.3+.7*full), tilt = [.75,.8,1,.9,.8,.62,.52,.40][j];
     v.out.gain.setTargetAtTime(level*tilt*(.34+.66*swellAt(b-j*.035)), t, .12);         // the swell climbs from the low voices to the high ones
   });
+  /* two peaks wander up and down the harmonics at their own speeds. more ink and more swirl make them brighter */
+  const c1 = 4.5-4.5*Math.cos(b*.62), c2 = 4.5+4.5*Math.sin(b*.391+1), lit = (.20+.80*full)*(.55+Math.min(.45, water.curl*1.4)+.25*snd.hand)*(.45+.55*swellAt(b-.3));
+  snd.glow.forEach((g, i) => g.gain.setTargetAtTime(.17*lit*Math.pow(8/OVER[i], .55)*(Math.exp(-(i-c1)*(i-c1)*.9)+.7*Math.exp(-(i-c2)*(i-c2)*.9)), t, .22));
   const ah = Math.min(1, full*.62+snd.hand*.38+.12*swellAt(b));
   [[330,800],[800,1220],[2600,2900],[3500,3600]].forEach(([lo, hi], i) => { snd.mouth[i].b.frequency.setTargetAtTime(lo+(hi-lo)*ah, t, .25); snd.mouth[i].g.gain.setTargetAtTime([1,.5+.25*ah,.10+.26*ah,.05+.15*ah][i], t, .25); });
 };
