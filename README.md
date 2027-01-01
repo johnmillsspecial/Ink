@@ -19,6 +19,7 @@ Each piece is a single self-contained HTML file in its own folder, with no build
 | <img src="previews/folds.jpg" width="120" alt="Ink folds"> | **[Ink folds](https://johnmillsspecial.github.io/ink/folds/)** | Soft folds of smoke-like ink. |
 | <img src="previews/dayglo.jpg" width="120" alt="Ink mirror dayglo"> | **[Ink mirror dayglo](https://johnmillsspecial.github.io/ink/dayglo/)** | Zebra-striped inkblots on hot fuchsia. |
 | <img src="previews/puke-wall.jpg" width="120" alt="Puke wall"> | **[Puke wall](https://johnmillsspecial.github.io/ink/puke-wall/)** | Striped ink swelling with a choir of drones. |
+| <img src="previews/ribbon-blob.jpg" width="120" alt="Ribbon blob"> | **[Ribbon blob](https://johnmillsspecial.github.io/Ink/ribbon-blob/)** | A living clump of ribbons, huge and tiny, boiling in one place. |
 | <img src="previews/ribbon-knot.jpg" width="120" alt="Ribbon knot"> | **[Ribbon knot](https://johnmillsspecial.github.io/Ink/ribbon-knot/)** | Striped ribbons crawling over each other in a pile that never ends. |
 
 Made by John Mills, directing Claude Code.
