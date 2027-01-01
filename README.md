@@ -20,5 +20,6 @@ Each piece is a single self-contained HTML file in its own folder, with no build
 | <img src="previews/dayglo.jpg" width="120" alt="Ink mirror dayglo"> | **[Ink mirror dayglo](https://johnmillsspecial.github.io/ink/dayglo/)** | Zebra-striped inkblots on hot fuchsia. |
 | <img src="previews/puke-wall.jpg" width="120" alt="Puke wall"> | **[Puke wall](https://johnmillsspecial.github.io/ink/puke-wall/)** | Striped ink swelling with a choir of drones. |
 | <img src="previews/ribbon-knot.jpg" width="120" alt="Ribbon knot"> | **[Ribbon knot](https://johnmillsspecial.github.io/Ink/ribbon-knot/)** | Striped ribbons crawling over each other in a pile that never ends. |
+| <img src="previews/marks.jpg" width="120" alt="Marks"> | **[Marks](https://johnmillsspecial.github.io/Ink/marks/)** | A drawing that piles up marks until it becomes one. Draw on it. |
 
 Made by John Mills, directing Claude Code.
