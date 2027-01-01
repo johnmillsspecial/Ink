@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ink writhe</title>
+<meta name="description" content="One body of ink that never fades. Black and white stripes behave like living coils, packed into a ball that writhes, buckles and thumps off the edges of the screen on a fluorescent background. Tap and it flinches away, hold and it gathers around your finger, drag to stir it. A choir of drones swells with it. Live active fluid simulation, op art, psychedelic.">
+<style>
+html,body{height:100%}
+body{margin:0;background:#b4ff00;background:color(display-p3 .72 1 0);color:#fff;color-scheme:dark;overflow:hidden;font:400 17px/1.4 "Avenir Next",Avenir,"Segoe UI",sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+p{position:fixed;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;bottom:max(36px,env(safe-area-inset-bottom));margin:0;padding:10px 18px;border-radius:99px;background:#000;color:#fff;font-weight:600;text-align:center;pointer-events:none;transition:opacity 1.6s}
+p.gone{opacity:0}
+button{position:fixed;top:max(14px,env(safe-area-inset-top));right:14px;width:48px;height:48px;border:0;border-radius:50%;padding:0;background:#000;color:#fff;cursor:pointer;display:grid;place-items:center;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:3px solid #fff;outline-offset:3px}
+button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+button .on,button[aria-pressed=true] .off{display:none}button[aria-pressed=true] .on{display:inline}
+</style>
+</head>
+<body>
+<canvas id="ink" aria-label="A ball of black and white striped coils writhing and bouncing around a fluorescent screen"></canvas>
+<button id="sound" type="button" aria-pressed="false" aria-label="Sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.500 9.500z"/><path class="on" d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11"/><path class="off" d="M16 9.500l5 5M21 9.500l-5 5"/></svg></button>
+<p id="hint">Tap to wake it</p>
+
+<script>
+{
+/* ---- Things to play with ---- */
+const TUNE = {
+  size: .21,        // how much of the screen the ball fills
+  coil: 12,         // how fat the coils are
+  writhe: .024,     // how hard the coils push against each other
+  heal: 9,          // how quickly torn stripes knit back together
+  roam: .36,        // how fast it travels
+  spin: .9,         // how much it rolls as it goes
+  thick: 1.5,       // how syrupy the ink is
+  cling: 5,         // how strongly it holds together
+  temper: 1,        // how much it reacts to walls and fingers
+  breath: 4.4,      // seconds for one swell of the choir and the ink
+  chord: 6,         // swells before the harmony moves
+  hush: .10,        // how loud the voices are at rest
+  chorus: 1,        // how wide and liquid the voices are (0 = dry)
+  halo: 1,          // overtones glowing above the voices (0 = none)
+  volume: .8
+};
+
+const cv = document.getElementById('ink'), hint = document.getElementById('hint');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, R = Math.random;
+const gl = cv.getContext('webgl2', {alpha:false, antialias:false, powerPreference:'high-performance'});
+if (gl && 'drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'display-p3';        // fluorescent color lives outside ordinary screen color
+const deep = gl && (gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+if (!deep) hint.textContent = 'This one needs WebGL 2, which is not available in this browser.';
+else {
+const program = (vs, fs) => {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+    const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n);
+  }
+  return {p, u};
+};
+
+const FULL = `layout(location=0) in vec2 q; out vec2 uv; void main(){ uv=q*.5+.5; gl_Position=vec4(q,0.,1.); }`;
+const HEAD = `in vec2 uv; out vec4 o; uniform vec2 size; uniform float dt,t; uniform sampler2D vel,prs,div_,nem,pat,blr;
+float U(){ return sqrt(size.x*size.y); } vec2 at(vec2 u){ return (u-.5)*size/U(); }
+`;
+
+/* ---- The ink ----
+   pat holds two things: x = stripe (-1 black, +1 white), y = body (1 inside the ball, 0 outside).
+   The stripes make themselves: each spot copies its near neighbours and opposes the ones further off,
+   so they always settle at one width, heal when torn and never fade. The current carries them, and
+   they push back on the current along their own length. That push is what makes them buckle and writhe. */
+const nemP = program(FULL, HEAD + `
+void main(){ vec2 px=1./vec2(textureSize(pat,0)); vec3 q=vec3(0.); float b=0.;
+  for(int i=-2;i<3;i++) for(int j=-2;j<3;j++){ vec2 u=uv+vec2(i,j)*3.*px;
+    vec2 g=vec2(texture(pat,u+vec2(px.x,0.)).x-texture(pat,u-vec2(px.x,0.)).x,texture(pat,u+vec2(0.,px.y)).x-texture(pat,u-vec2(0.,px.y)).x);
+    q+=vec3(g.y*g.y-g.x*g.x,-2.*g.x*g.y,dot(g,g)); b+=texture(pat,u).y; }
+  b/=25.; o=vec4(q.xy/(q.z+.6)*b,b,1.); }`);
+const pushP = program(FULL, HEAD + `
+uniform float act,thick,cling,roll; uniform vec2 com,go; uniform vec4 fing[2],poke;
+void main(){
+  vec2 px=1./vec2(textureSize(vel,0)), back=uv-texture(vel,uv).xy*dt*U()/size, v=texture(vel,back).xy;
+  vec2 near=(texture(vel,uv+vec2(px.x,0.)).xy+texture(vel,uv-vec2(px.x,0.)).xy+texture(vel,uv+vec2(0.,px.y)).xy+texture(vel,uv-vec2(0.,px.y)).xy)*.25;
+  v+=(near-v)*min(.6,dt*7.);
+  vec3 E=texture(nem,uv+vec2(px.x,0.)).xyz, W_=texture(nem,uv-vec2(px.x,0.)).xyz, N=texture(nem,uv+vec2(0.,px.y)).xyz, S=texture(nem,uv-vec2(0.,px.y)).xyz;
+  float b=texture(nem,uv).z; vec2 h=2.*px*size/U();
+  vec2 f=-act*vec2((E.x-W_.x)/h.x+(N.y-S.y)/h.y,(E.y-W_.y)/h.x-(N.x-S.x)/h.y);
+  vec2 p=at(uv), d=p-com; float r=length(d);
+  f+=b*(go-d*cling*smoothstep(.10,.34,r)+roll*vec2(-d.y,d.x)*4.);
+  for(int i=0;i<2;i++){ vec2 e=p-fing[i].xy; f+=(fing[i].zw-v)*exp(-dot(e,e)*160.)*9.*step(.001,dot(fing[i].zw,fing[i].zw)); }
+  vec2 e=p-poke.xy; f+=e/(length(e)+.03)*exp(-dot(e,e)*18.)*poke.z;
+  v+=f*dt; v*=exp(-dt*thick); o=vec4(clamp(v,-1.5,1.5),0.,1.); }`);
+const divP = program(FULL, HEAD + `
+void main(){ vec2 px=1./vec2(textureSize(vel,0)), c=texture(vel,uv).xy;
+  vec2 a=uv+vec2(px.x,0.),b=uv-vec2(px.x,0.),n=uv+vec2(0.,px.y),s=uv-vec2(0.,px.y);
+  float R=a.x>1.?-c.x:texture(vel,a).x, L=b.x<0.?-c.x:texture(vel,b).x, T=n.y>1.?-c.y:texture(vel,n).y, B=s.y<0.?-c.y:texture(vel,s).y;
+  o=vec4((R-L+T-B)*.5,0.,0.,1.); }`);
+const presP = program(FULL, HEAD + `
+void main(){ vec2 px=1./vec2(textureSize(vel,0));
+  o=vec4((texture(prs,uv+vec2(px.x,0.)).x+texture(prs,uv-vec2(px.x,0.)).x+texture(prs,uv+vec2(0.,px.y)).x+texture(prs,uv-vec2(0.,px.y)).x-texture(div_,uv).x)*.25,0.,0.,1.); }`);
+const freeP = program(FULL, HEAD + `
+void main(){ vec2 px=1./vec2(textureSize(vel,0));
+  o=vec4(texture(vel,uv).xy-.5*vec2(texture(prs,uv+vec2(px.x,0.)).x-texture(prs,uv-vec2(px.x,0.)).x,texture(prs,uv+vec2(0.,px.y)).x-texture(prs,uv-vec2(0.,px.y)).x),0.,1.); }`);
+const flowP = program(FULL, HEAD + `
+void main(){ vec2 v=texture(vel,uv).xy, m=uv-v*dt*.5*U()/size; v=texture(vel,m).xy; o=vec4(texture(pat,uv-v*dt*U()/size).xy,0.,1.); }`);
+const S1 = TUNE.coil/6.54, S2 = S1*2, W9 = Array.from({length:11}, (_, i) => i);
+const kern = s => { const w = W9.map(i => Math.exp(-i*i/2/s/s)), n = w[0]+2*w.slice(1).reduce((a, b) => a+b); return w.map(v => (v/n).toFixed(6)); };
+const blurP = src => program(FULL, HEAD + `uniform vec2 way;
+const float A[11]=float[11](${kern(S1)}), B[11]=float[11](${kern(S2)});
+void main(){ vec2 px=way/vec2(textureSize(${src},0)); vec3 s=vec3(0.);
+  for(int i=-10;i<11;i++){ vec2 u=uv+px*float(i); int k=abs(i); bool in_=u.x>0.&&u.x<1.&&u.y>0.&&u.y<1.;
+    ${src === 'pat' ? 'vec2 c=in_?texture(pat,u).xy:vec2(-1.,0.); s+=vec3(c.x*A[k],c.x*B[k],c.y*B[k]);' : 's+=(in_?texture(blr,u).xyz:vec3(-1.,-1.,0.))*vec3(A[k],B[k],B[k]);'} }
+  o=vec4(s,1.); }`);
+const blurH = blurP('pat'), blurV = blurP('blr');
+const healP = program(FULL, HEAD + `uniform float heal,level;
+void main(){ vec2 c=texture(pat,uv).xy; vec3 b=texture(blr,uv).xyz;
+  float k=1.-exp(-dt*heal), body=mix(c.y,smoothstep(level-.13,level+.13,b.z),1.-exp(-dt*14.));
+  float in_=smoothstep(.66,.92,body), s=tanh((b.x-b.y)*7.);
+  o=vec4(mix(c.x,mix(-1.,s,in_),k),body,0.,1.); }`);
+const seedP = program(FULL, HEAD + `uniform float ph;
+float h(vec2 p){ p=fract(p*vec2(123.34,456.21)+ph); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+void main(){ float r=length(at(uv)), b=smoothstep(.02,-.02,r-${Math.sqrt(TUNE.size/Math.PI).toFixed(4)}); o=vec4(b>.5?h(floor(gl_FragCoord.xy/4.))*2.-1.:-1.,b,0.,1.); }`);
+
+/* Flat colors: a fluorescent field, stripes, and a black outline that holds the whole thing */
+const showP = program(FULL, HEAD + `uniform float swell;
+vec2 cubic(vec2 u){ vec2 n=vec2(textureSize(pat,0)), p=u*n-.5, i=floor(p), f=p-i, f2=f*f, f3=f2*f;
+  vec2 w0=(1.-f)*(1.-f)*(1.-f)/6., w1=(4.-6.*f2+3.*f3)/6., w3=f3/6., w2=1.-w0-w1-w3, a=w0+w1, b=w2+w3, A=(i-.5+w1/a)/n, B=(i+1.5+w3/b)/n;
+  return (texture(pat,vec2(A.x,A.y)).xy*a.x+texture(pat,vec2(B.x,A.y)).xy*b.x)*a.y+(texture(pat,vec2(A.x,B.y)).xy*a.x+texture(pat,vec2(B.x,B.y)).xy*b.x)*b.y; }
+void main(){ vec2 c=cubic(uv); float e=fwidth(c.y)+.001, w=fwidth(c.x)+.001;
+  float r=length((uv-.5)*vec2(1.,1.15)); vec3 glo=mix(vec3(.80,1.,.10),vec3(.66,1.,0.),smoothstep(.05,.75,r));
+  glo+=(fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5)/255.;
+  o=vec4(mix(glo,vec3(.97*smoothstep(-w*.75,w*.75,c.x)),smoothstep(.26-e*.7,.26+e*.7,c.y)),1.); }`);
+
+/* An 8 x 8 look at the ball: how much ink is where, and how fast it moves. It steers and sings from this. */
+const probeP = program(FULL, HEAD + `
+void main(){ vec4 s=vec4(0.); for(int i=0;i<8;i++) for(int j=0;j<8;j++){ vec2 k=(vec2(i,j)+.5)/8.-.5, u=uv+k/8.; float b=texture(pat,u).y; s+=vec4(b,b*k,b*length(texture(vel,u).xy)); }
+  s/=64.; o=vec4(s.x,s.yz*2.+.5,min(1.,s.w*2.)); }`);
+
+const vao = gl.createVertexArray(); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,1,1]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+const T_ = {}; for (const k of ['vel','vel2','prs','prs2','div_','nem','pat','pat2','blr','blr2','probe']) T_[k] = {t:gl.createTexture(), f:gl.createFramebuffer(), w:0, h:0};
+const shape = (o, w, h, half) => {
+  o.w = w; o.h = h; gl.bindTexture(gl.TEXTURE_2D, o.t);
+  if (half) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null); else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR);
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, o.f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, o.t, 0);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+};
+shape(T_.probe, 8, 8, false);
+const run = (p, out, uni = {}) => {
+  gl.useProgram(p.p); let i = 0;
+  for (const k of ['vel','prs','div_','nem','pat','blr']) if (p.u[k]) { gl.activeTexture(gl.TEXTURE0+i); gl.bindTexture(gl.TEXTURE_2D, T_[k].t); gl.uniform1i(p.u[k], i++); }
+  if (p.u.size) gl.uniform2f(p.u.size, W, H);
+  for (const k in uni) { const v = uni[k], at = p.u[k]; if (!at) continue; typeof v === 'number' ? gl.uniform1f(at, v) : v.length === 2 ? gl.uniform2fv(at, v) : gl.uniform4fv(at, v); }
+  gl.bindFramebuffer(gl.FRAMEBUFFER, out ? out.f : null); gl.viewport(0, 0, out ? out.w : cv.width, out ? out.h : cv.height); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+};
+const flip = k => { [T_[k], T_[k+'2']] = [T_[k+'2'], T_[k]]; };
+
+/* The ball as a whole: where it is, where it wants to go, how worked up it is */
+let W = 0, H = 0, quality = 1, settle = 0, T = 0;
+const ball = {x:0, y:0, vx:0, vy:0, a:R()*6.28, roll:1, mass:TUNE.size, level:.5, heat:0, speed:0, fresh:true};
+const resize = () => {
+  if (!innerWidth || !innerHeight) return;
+  W = innerWidth; H = innerHeight; const res = Math.min(devicePixelRatio || 1, 2)*quality; cv.width = W*res; cv.height = H*res;
+  const U = Math.sqrt(W*H), fine = U/270, soft = U/140, a = Math.ceil(W/fine), b = Math.ceil(H/fine);
+  if (Math.abs(a/T_.pat.w-1) < .14 && Math.abs(b/T_.pat.h-1) < .14) return;                    // a phone's address bar sliding away is not a new screen
+  for (const k of ['pat','pat2','blr','blr2']) shape(T_[k], a, b, true);
+  for (const k of ['vel','vel2','prs','prs2','div_','nem']) shape(T_[k], Math.ceil(W/soft), Math.ceil(H/soft), true);
+  run(seedP, T_.pat, {ph:R()}); settle = 150; Object.assign(ball, {x:0, y:0, vx:0, vy:0, fresh:true});
+};
+addEventListener('resize', resize);
+
+const seen = new Uint8Array(256), pbo = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, 256, gl.STREAM_READ); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+const water = {rows:Array(8).fill(0), curl:0};
+let fence = null, asked = 0;
+const look = () => {
+  if (fence) {
+    if (gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) return;
+    gl.deleteSync(fence); fence = null;
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, seen); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    let m = 0, x = 0, y = 0, s = 0; const U = Math.sqrt(W*H);
+    for (let j = 0; j < 8; j++) { let row = 0; for (let i = 0; i < 8; i++) { const k = (j*8+i)*4, b = seen[k]/255; m += b; row += b;
+      x += b*(i+.5)+(seen[k+1]/255-.502)/2; y += b*(j+.5)+(seen[k+2]/255-.502)/2; s += seen[k+3]/510; } water.rows[j] += (Math.min(1, row/2.2)-water.rows[j])*.2; }
+    if (m > .5) {
+      const nx = (x/m/8-.5)*W/U, ny = (y/m/8-.5)*H/U, gone = Math.max(.016, T-asked);
+      if (ball.fresh) { ball.x = nx; ball.y = ny; ball.fresh = false; }
+      const k = Math.min(1, gone*5); ball.vx += ((nx-ball.x)/gone-ball.vx)*k; ball.vy += ((ny-ball.y)/gone-ball.vy)*k; ball.x = nx; ball.y = ny;
+      ball.mass = m/64; ball.speed += (s/m-ball.speed)*.2; water.curl = ball.speed;
+      ball.level = .5+Math.max(-.16, Math.min(.16, (ball.mass-TUNE.size)*2.2));               // too much ink: skin tightens. too little: it loosens
+    }
+  }
+  run(probeP, T_.probe); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pbo); gl.readPixels(0, 0, 8, 8, gl.RGBA, gl.UNSIGNED_BYTE, 0); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); asked = T;
+};
+
+/* Fingers */
+const touches = new Map(), FI = new Float32Array(8), PO = new Float32Array(4); let used = false, shock = 0, sx = 0, sy = 0;
+const spot = e => [(e.clientX-W/2)/Math.sqrt(W*H), (H/2-e.clientY)/Math.sqrt(W*H)];
+cv.addEventListener('pointerdown', e => { const [x, y] = spot(e); touches.set(e.pointerId, {x, y, px:x, py:y, vx:0, vy:0, t:0}); soundOn();
+  if (!used) { used = true; hint.className = 'gone'; }
+  shock = 1; sx = x; sy = y; ball.a = Math.atan2(ball.y-y, ball.x-x); ball.heat = Math.min(1.5, ball.heat+.8*TUNE.temper); ball.roll *= -1; plunk(e.clientX/W, 1-e.clientY/H); });
+cv.addEventListener('pointermove', e => { const o = touches.get(e.pointerId); if (o) [o.x, o.y] = spot(e); });
+for (const n of ['pointerup','pointercancel','pointerleave']) cv.addEventListener(n, e => touches.delete(e.pointerId));
+
+const step = (dt, live) => {
+  const U = Math.sqrt(W*H), g = calm ? .35 : 1, r = Math.sqrt(TUNE.size/Math.PI)*.86, wx = W/U/2-r, wy = H/U/2-r;
+  let cx = Math.cos(ball.a), cy = Math.sin(ball.a), way = TUNE.roam*g*(1+.9*ball.heat);
+  if (live) {
+    /* walls: turn, flip the roll, get worked up */
+    let hit = 0;
+    if (Math.abs(ball.x) > wx && ball.x*cx > 0) { cx = -cx; hit = 1; } if (Math.abs(ball.y) > wy && ball.y*cy > 0) { cy = -cy; hit = 2; }
+    if (hit) { ball.a = Math.atan2(cy, cx)+(R()-.5)*.9; ball.roll = -ball.roll; const force = Math.min(1, Math.hypot(ball.vx, ball.vy)/.2); ball.heat = Math.min(1.5, ball.heat+.75*force*TUNE.temper);
+      thump(hit === 1 ? Math.sign(ball.x) : ball.x*2, force); }
+    ball.a += dt*.25*Math.sin(T*.31)*g;
+  }
+  ball.heat *= Math.exp(-dt*.55); shock *= Math.exp(-dt*7);
+  FI.fill(0); let i = 0, hold = 0;
+  for (const o of touches.values()) { o.t += dt; const k = Math.min(1, dt*14); o.vx += (Math.max(-1.3, Math.min(1.3, (o.x-o.px)/dt))-o.vx)*k; o.vy += (Math.max(-1.3, Math.min(1.3, (o.y-o.py)/dt))-o.vy)*k; o.px = o.x; o.py = o.y;
+    if (i < 2) FI.set([o.x, o.y, o.vx, o.vy], 4*i++);
+    if (o.t > .45) { hold = 1; const dx = o.x-ball.x, dy = o.y-ball.y; ball.a = Math.atan2(dy, dx); way = Math.min(.5, Math.hypot(dx, dy)*2.2); sx = o.x; sy = o.y; ball.heat = Math.max(ball.heat, .45); } }
+  PO.set([sx, sy, shock*6*TUNE.temper-hold*1.1, 0]);
+  const pull = 3.2, go = live ? [(Math.cos(ball.a)*way-ball.vx)*pull, (Math.sin(ball.a)*way-ball.vy)*pull] : [0, 0];
+  run(nemP, T_.nem);
+  run(pushP, T_.vel2, {dt, go, com:[ball.x, ball.y], act:TUNE.writhe*g*(.7+.35*swellAt(T/TUNE.breath)+.8*ball.heat), thick:TUNE.thick, cling:TUNE.cling, roll:TUNE.spin*ball.roll*g*(.35+.5*ball.heat), 'fing[0]':FI, poke:PO}); flip('vel');
+  run(divP, T_.div_); for (let k = 0; k < 18; k++) { run(presP, T_.prs2); flip('prs'); }
+  run(freeP, T_.vel2); flip('vel');
+  run(flowP, T_.pat2, {dt}); flip('pat');
+  run(blurH, T_.blr2, {way:[1, 0]}); flip('blr'); run(blurV, T_.blr2, {way:[0, 1]}); flip('blr');
+  run(healP, T_.pat2, {dt, heal:live ? TUNE.heal*(1+ball.heat*.6) : 9, level:ball.level}); flip('pat');
+};
+
+/* ---- Sound: a choir of drones the ball is singing ----
+   The more worked up it is, the more voices join and the wider they open. Low on the screen leans on the low voices. */
+let snd = null, wanted = false, muted = false;
+const button = document.getElementById('sound');
+/* semitones above a low D. the bottom stays put and the top moves by small steps, like singers do */
+const CHORDS = [[0,7,12,19,24,28,31,36], [0,7,12,21,24,29,33,38], [0,7,12,19,26,28,33,35], [0,7,12,21,26,28,31,40]];
+/* pure tuning, not piano tuning: every note is a whole-number ratio of the low D, so the harmonics lock together */
+const PURE = [1, 16/15, 9/8, 6/5, 5/4, 4/3, 45/32, 3/2, 8/5, 5/3, 9/5, 15/8], LOW = 73.42;
+const pitch = n => LOW*PURE[n%12]*Math.pow(2, Math.floor(n/12));
+const OVER = [8, 9, 10, 12, 15, 16, 18, 20, 24, 30];        // which harmonics of the low D glow
+const makeSound = () => {
+  const ac = new (window.AudioContext || window.webkitAudioContext)({latencyHint:'playback'}), now = ac.currentTime;
+  const G_ = v => { const g = ac.createGain(); g.gain.value = v; return g; }, F_ = (type, f, q = .7) => { const b = ac.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
+  const P_ = v => { if (!ac.createStereoPanner) return G_(1); const p = ac.createStereoPanner(); p.pan.value = v; return p; };
+  const master = G_(0), limit = ac.createDynamicsCompressor(); limit.threshold.value = -12; limit.knee.value = 12; limit.ratio.value = 5; limit.attack.value = .02; limit.release.value = .4;
+  const out = G_(.8); master.connect(out); out.connect(limit); limit.connect(ac.destination);
+  /* the mouth: everyone sings through the same four resonances */
+  const throat = G_(1.15), mouth = [[330,5,1],[800,7,.5],[2600,9,.10],[3500,9,.05]].map(([f, q, v]) => { const b = F_('bandpass', f, q), g = G_(v); throat.connect(b); b.connect(g); return {b, g}; });
+  const chest = F_('lowpass', 420, .5), body = G_(.30), choir = G_(.8); throat.connect(chest); chest.connect(body); body.connect(choir); for (const m of mouth) m.g.connect(choir);
+  /* the room: eight seconds of stone */
+  const len = ac.sampleRate*8|0, ir = ac.createBuffer(2, len, ac.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); let lp = 0;
+    for (let i = 0; i < len; i++) { const u = i/len; lp += ((R()*2-1)-lp)*(.60-.48*u); d[i] = lp*Math.min(1, i/(ac.sampleRate*.04))*Math.exp(-u*6.5); } }
+  const room = ac.createConvolver(); room.buffer = ir; const wet = G_(1.05), dry = G_(.30); room.connect(wet); wet.connect(master); choir.connect(dry); dry.connect(master);
+  /* space chorus: six slowly drifting copies, three to each side. when a left one bends sharp its partner on the right bends flat */
+  const wide = G_(.40*TUNE.chorus), pre = F_('highpass', 130, .5); choir.connect(pre);
+  [[.013,.0032,.11],[.021,.0044,.17],[.031,.0026,.43]].forEach(([mid, deep, rate], i) => {
+    const lfo = ac.createOscillator(); lfo.frequency.value = rate;
+    for (const side of [-1, 1]) { const d = ac.createDelay(.1), g = G_(deep*side), p = P_(side*(1-i*.12)); d.delayTime.value = mid+(side > 0 ? .0037 : 0); lfo.connect(g); g.connect(d.delayTime); pre.connect(d); d.connect(p); p.connect(wide); }
+    lfo.start(now+i*.9);
+  });
+  wide.connect(master);
+  /* long echoes that cross from side to side and get darker as they go */
+  const el = ac.createDelay(2), er = ac.createDelay(2), dl = F_('lowpass', 1900, .4), dr = F_('lowpass', 1500, .4), fl = G_(.52), fr = G_(.52), pl = P_(-.85), pr = P_(.85), tail = G_(.26);
+  el.delayTime.value = TUNE.breath/8; er.delayTime.value = TUNE.breath/6; const intoEcho = G_(.55); wide.connect(intoEcho); intoEcho.connect(el); el.connect(dl); dl.connect(fl); fl.connect(er); er.connect(dr); dr.connect(fr); fr.connect(el); dl.connect(pl); dr.connect(pr); pl.connect(tail); pr.connect(tail); tail.connect(master); tail.connect(room);
+  const toRoom = G_(.55); choir.connect(toRoom); wide.connect(room); toRoom.connect(room);
+  /* the halo: each overtone is two pure tones, one per ear, a hair apart, so it turns slowly in your head */
+  const halo = G_(TUNE.halo), glow = OVER.map((h, i) => { const g = G_(0); g.connect(halo);
+    for (const side of [-1, 1]) { const o = ac.createOscillator(), p = P_(side*.8); o.frequency.value = LOW*h+side*(.12+.05*i); o.connect(p); p.connect(g); o.start(); } return g; });
+  halo.connect(room); const near = G_(.35); halo.connect(near); near.connect(master); const ripple = G_(.4); halo.connect(ripple); ripple.connect(el);
+  /* each voice is three singers, never quite in tune with each other, each with their own vibrato */
+  const voices = CHORDS[0].map((n, j) => {
+    const out = G_(0), pan = P_((j%2 ? 1 : -1)*(j < 2 ? .1 : .2+j*.07)), who = []; out.connect(pan); pan.connect(throat);
+    for (let i = 0; i < 3; i++) {
+      const o = ac.createOscillator(), g = G_(.33), wob = ac.createOscillator(), deep = G_(j < 2 ? 4 : 7+R()*7); o.type = 'sawtooth'; o.frequency.value = pitch(n); o.detune.value = (i-1)*8+(R()-.5)*5;
+      wob.frequency.value = 4.3+R()*1.3; wob.connect(deep); deep.connect(o.detune); o.connect(g); g.connect(out); o.start(); wob.start(now+R()*.3); who.push(o);
+    }
+    return {out, who};
+  });
+  return {ac, el, room, master, throat, mouth, voices, glow, G_, F_, P_, t0:now+.1, chord:0, hand:0, next:0};
+};
+/* one swell: up slowly, down slowly, never quite to nothing */
+const swellAt = b => .5-.5*Math.cos(b*6.2832);
+
+/* a tap adds a singer, higher up the screen is higher up the choir */
+const plunk = (x, y) => {
+  if (!snd || muted) return; const {ac, throat, G_, P_} = snd, at = ac.currentTime+.02, g = G_(0), p = P_((x*2-1)*.7), n = CHORDS[snd.chord][Math.max(2, Math.min(7, 2+y*6|0))]+(y > .5 ? 12 : 0);
+  g.gain.setTargetAtTime(.20, at, .14); g.gain.setTargetAtTime(0, at+.7, .9); g.connect(p); p.connect(throat);
+  for (const c of [-7, 6]) { const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = pitch(n); o.detune.setValueAtTime(c-45, at); o.detune.setTargetAtTime(c, at, .09); o.connect(g); o.start(at); o.stop(at+6); }
+};
+
+/* the walls are tuned too: a soft deep bell on the side it hit */
+const thump = (side, force) => {
+  if (!snd || muted || snd.ac.state !== 'running') return; const {ac, master, room, el, G_, P_} = snd, at = ac.currentTime+.01, p = P_(Math.max(-.8, Math.min(.8, side*.8)));
+  p.connect(master); p.connect(room); const toEcho = G_(.35); p.connect(toEcho); toEcho.connect(el);
+  [[1,.34,.9],[2,.20,.6],[3,.07,.5],[5,.035,.35]].forEach(([h, v, d]) => { const o = ac.createOscillator(), g = G_(0); o.frequency.setValueAtTime(LOW*h*1.06, at); o.frequency.setTargetAtTime(LOW*h, at, .03);
+    g.gain.setTargetAtTime(v*(.3+.7*force), at, .008); g.gain.setTargetAtTime(0, at+.05, d); o.connect(g); g.connect(p); o.start(at); o.stop(at+d*7); });
+};
+const play = () => {
+  if (!snd || snd.ac.state !== 'running') return; const t = snd.ac.currentTime;
+  snd.hand += ((touches.size ? 1 : 0)-snd.hand)*.04;
+  if (t < snd.next) return; snd.next = t+.05;
+  const b = T/TUNE.breath, full = Math.min(1, .34+.55*ball.heat+ball.speed*.6), set = Math.floor(b/TUNE.chord)%CHORDS.length;
+  if (set !== snd.chord) { snd.chord = set; snd.voices.forEach((v, j) => v.who.forEach((o, i) => o.frequency.setTargetAtTime(pitch(CHORDS[set][j]), t+j*.12+i*.07, .16))); }
+  snd.voices.forEach((v, j) => {
+    const joined = Math.max(0, Math.min(1, full*8.5-j)), level = (j < 5 ? TUNE.hush : 0)+.5*joined+.4*water.rows[j]*(.3+.7*full), tilt = [.75,.8,1,.9,.8,.62,.52,.40][j];
+    v.out.gain.setTargetAtTime(level*tilt*(.34+.66*swellAt(b-j*.035)), t, .12);
+  });
+  const c1 = 4.5-4.5*Math.cos(b*.62), c2 = 4.5+4.5*Math.sin(b*.391+1), lit = (.20+.80*full)*(.55+Math.min(.45, ball.speed*2)+.25*snd.hand)*(.45+.55*swellAt(b-.3));
+  snd.glow.forEach((g, i) => g.gain.setTargetAtTime(.17*lit*Math.pow(8/OVER[i], .55)*(Math.exp(-(i-c1)*(i-c1)*.9)+.7*Math.exp(-(i-c2)*(i-c2)*.9)), t, .22));
+  const ah = Math.min(1, full*.62+snd.hand*.38+.12*swellAt(b));
+  [[330,800],[800,1220],[2600,2900],[3500,3600]].forEach(([lo, hi], i) => { snd.mouth[i].b.frequency.setTargetAtTime(lo+(hi-lo)*ah, t, .25); snd.mouth[i].g.gain.setTargetAtTime([1,.5+.25*ah,.10+.26*ah,.05+.15*ah][i], t, .25); });
+};
+const soundOn = () => {
+  if (muted) return;
+  try { if (!snd) snd = makeSound(); } catch (e) { return; }
+  if (snd.ac.state !== 'running') snd.ac.resume().catch(() => {});
+  if (!wanted) { wanted = true; snd.master.gain.setTargetAtTime(TUNE.volume, snd.ac.currentTime+.05, 1.1); button.setAttribute('aria-pressed', 'true'); }
+};
+button.addEventListener('click', () => {
+  if (wanted) { muted = true; wanted = false; snd.master.gain.setTargetAtTime(0, snd.ac.currentTime, .15); button.setAttribute('aria-pressed', 'false'); }
+  else { muted = false; soundOn(); }
+});
+
+resize();
+let last = 0, slow = 0, wait = 3, since = 0;
+const frame = now => {
+  requestAnimationFrame(frame); if (!W) return resize();
+  const raw = Math.min(.1, (now-last)/1000 || .016), dt = Math.max(.004, Math.min(raw, .033)); last = now; T += dt;
+  slow = slow*.97+raw*.03; wait -= raw;
+  if (wait < 0 && slow > .025 && quality > .5) { quality *= .82; wait = 2.5; slow = .016; resize(); }       // drop sharpness a notch if the phone is struggling
+  for (; settle > 0; settle--) step(.03, false);                                                            // so it is already knotted when you arrive
+  step(dt, true); if ((since += raw) > .04) { look(); since = 0; }
+  play(); run(showP, null);
+};
+requestAnimationFrame(frame);
+cv.addEventListener('webglcontextlost', () => setTimeout(() => location.reload(), 300));
+}
+}
+</script>
+</body>
+</html>
