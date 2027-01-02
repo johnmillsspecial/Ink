@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marks by hand</title>
+<meta name="description" content="An empty field and your hand. Hold to fatten the brush, then pull: the whole mark, width, bands and line, rescales along the stroke as you go, like pulling glass cane. Pile marks up until they are an object, then clear the field and start another. Ribbon, zebra tube, ink line and liquid, floating in a small live fluid, with a choir of drones. Drawing tool, op art, generative brushes.">
+<style>
+html,body{height:100%}
+html{-webkit-text-size-adjust:100%}
+body,canvas,p,nav,button{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+canvas{-webkit-tap-highlight-color:transparent}
+button{touch-action:manipulation}
+body{margin:0;background:#f0210f linear-gradient(#fa2114,#a80333) fixed;color:#2a1466;color-scheme:dark;overflow:hidden;font:400 17px/1.4 "Avenir Next",Avenir,"Segoe UI",sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+p{position:fixed;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;bottom:calc(max(18px,env(safe-area-inset-bottom)) + 66px);margin:0;padding:10px 18px;border-radius:99px;background:#fff1cf;color:#2a1466;font-weight:600;text-align:center;pointer-events:none;transition:opacity 1.6s}
+p.gone{opacity:0}
+button{position:fixed;top:max(14px,env(safe-area-inset-top));right:14px;width:48px;height:48px;border:0;border-radius:50%;padding:0;background:#fff1cf;color:#2a1466;cursor:pointer;display:grid;place-items:center;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:3px solid #ff1e63;outline-offset:3px}
+button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+nav{position:fixed;left:50%;transform:translateX(-50%);bottom:max(18px,env(safe-area-inset-bottom));display:flex;gap:10px}
+nav button{position:static}
+nav button:active{transform:scale(.93)}
+nav button:disabled{opacity:.38}
+#mat i{width:30px;height:30px;border-radius:50%;display:block;box-shadow:inset 0 0 0 2px #140620}
+#mat[data-k="2"] i{background:linear-gradient(115deg,#fff6e6 36%,#140620 36% 46%,#fff6e6 46% 52%,#140620 52% 56%,#fff6e6 56%)}
+#mat[data-k="1"] i{background:repeating-linear-gradient(115deg,#fff6e6 0 6px,#140620 6px 12px)}
+#mat[data-k="0"] i{background:linear-gradient(115deg,#16b8a6 20%,#ff4d78 20% 40%,#ffb629 40% 60%,#1f5fa8 60% 80%,#7f9418 80%)}
+#mat[data-k="3"] i{background:radial-gradient(circle at 32% 28%,#fff 0 9%,transparent 11%),conic-gradient(from 40deg,#ff4d78,#ffb629,#16b8a6,#1f5fa8,#ff4d78)}
+#ring{position:fixed;border:2px solid #fff;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none;opacity:0;transition:opacity .2s;mix-blend-mode:difference}
+#keep{position:fixed;inset:0;background:#0d0620;display:none;place-items:center;padding:20px 20px 90px;box-sizing:border-box}
+#keep.open{display:grid}
+#keep img{max-width:100%;max-height:calc(100dvh - 130px);border-radius:10px;-webkit-touch-callout:default;-webkit-user-select:auto;user-select:auto}
+#keep p{background:none;color:#fff1cf;bottom:max(14px,env(safe-area-inset-bottom));font-size:15px}
+button .on,button[aria-pressed=true] .off{display:none}button[aria-pressed=true] .on{display:inline}
+</style>
+</head>
+<body>
+<canvas id="ink" aria-label="An empty field to draw on. Marks swell, taper and pile up into an object"></canvas>
+<button id="sound" type="button" aria-pressed="false" aria-label="Sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.500 9.500z"/><path class="on" d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11"/><path class="off" d="M16 9.500l5 5M21 9.500l-5 5"/></svg></button>
+
+<nav>
+<button id="mat" type="button" data-k="2" aria-label="Material: ink line. Tap to change"><i></i></button>
+<button id="undo" type="button" aria-label="Take back the last mark" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4.500 11.500 9 16M5 11.500h9a5 5 0 0 1 0 10h-2"/></svg></button>
+<button id="clear" type="button" aria-label="Clear the field" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 7h12M10 7V5h4v2M7.500 7l.800 12h7.400l.800-12M10.500 10.500v5M13.500 10.500v5"/></svg></button>
+<button id="save" type="button" aria-label="Save a picture"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.500 11L12 15.500 16.500 11M5 20h14"/></svg></button>
+</nav>
+<div id="ring"></div>
+<div id="keep" role="dialog" aria-label="Your picture"><img alt="Your drawing"><p>Press and hold the picture to save it. Tap outside to go back</p></div>
+<p id="hint">Hold to fatten, then pull</p>
+
+<script>
+{
+/* ---- Things to play with ---- */
+const TUNE = {
+  grow: .085,       // how fast the brush fattens while you hold still
+  thin: .020,       // the thinnest brush you can start with
+  fat: .150,        // and the fattest
+  full: 45,         // marks it takes to fill out the choir
+  scale: 2.3,       // how much a mark shrinks from its fat end to its thin end (0 = a plain tube)
+  wet: 1,           // how easily marks push each other around
+  breath: 5.2, chord: 5, hush: .16, chorus: 1, halo: 1, volume: .8
+};
+/* Each drawing has a field, a material and a hand. kind: 0 ribbon, 1 zebra tube, 2 ink line, 3 liquid */
+const RULES = [
+  {top:[.98,.13,.08], low:[.66,.01,.20], kinds:[2,2,2,2,2,1], hand:'hoop', wet:.6},
+  {top:[.15,.08,.48], low:[.60,.19,.95], kinds:[0,0,0,0,1],   hand:'wander', wet:.6},
+  {top:[1,.05,.52],  low:[1,.26,.10],   kinds:[3,3,3,3,3,2],  hand:'swoop', wet:1.5},
+  {top:[.02,.16,.13], low:[.03,.46,.30], kinds:[1,1,1,3,2],   hand:'curl', wet:.8},
+  {top:[1,.80,.10],  low:[1,.45,.05],   kinds:[2,0,1,3],      hand:'swoop', wet:1},
+  {top:[.05,.55,.78], low:[.02,.16,.50], kinds:[3,3,0,2],     hand:'curl', wet:1.4}];
+
+const cv = document.getElementById('ink'), hint = document.getElementById('hint');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, R = Math.random;
+const gl = cv.getContext('webgl2', {alpha:false, antialias:true, powerPreference:'high-performance'});
+if (gl && 'drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'display-p3';
+if (!gl) hint.textContent = 'This one needs WebGL 2, which is not available in this browser.';
+else {
+const program = (vs, fs) => {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+    const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n);
+  }
+  return {p, u};
+};
+
+
+const RAMPS = [
+  ['#ffe27a','#ffb629','#ff8a1c','#f4511e','#ff1e5e','#c70a45','#7d0a33','#e8345a','#ff9a8c'],
+  ['#5fe0cf','#16b8a6','#1a86b8','#1f5fa8','#1b2f78','#141a4d','#0f4a6b','#109a92','#a9e6cf'],
+  ['#dcd94a','#b4bd2c','#7f9418','#3f6414','#0e3a17','#0b5546','#12917f','#7fc9a0','#f3edc4'],
+  ['#ffc2c0','#ff8d9c','#ff4d78','#f5145a','#a80d4a','#5a1552','#2a1a5e','#b02a6a','#ff7a5c']];
+const BANDS = [
+  [[0,0],[0,.07],[0,.15],[3,.02],[1,0]],     [[1,0],[1,.08],[1,.17],[1,.27],[3,.1]],
+  [[2,0],[2,.09],[2,.19],[1,.55],[1,.66]],   [[3,0],[3,.08],[3,.17],[0,.25],[0,.36]],
+  [[1,.02],[2,.8],[3,.05],[3,.16],[2,.3]],   [[0,.3],[0,.2],[0,.1],[2,0],[2,.12]],
+  [[2,.5],[1,.1],[1,.2],[3,.25],[0,.05]],   [[3,.4],[3,.5],[1,.3],[1,.4],[2,.1]]];
+const ramp = gl.createTexture(); {
+  const px = new Uint8Array(256*4*4), rgb = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16)/255);
+  RAMPS.forEach((r, j) => { const c = r.map(rgb); for (let i = 0; i < 256; i++) { const f = i/256*c.length, a = c[f|0], b = c[((f|0)+1)%c.length], k = f%1; for (let m = 0; m < 3; m++) px[(j*256+i)*4+m] = Math.sqrt(a[m]*a[m]*(1-k)+b[m]*b[m]*k)*255; px[(j*256+i)*4+3] = 255; } });
+  gl.bindTexture(gl.TEXTURE_2D, ramp); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 256, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+}
+
+/* ---- Marks ----
+   Every mark is a line of points. The points live in a small texture; the GPU gives them width, bands and a shadow.
+   Nothing is ever erased or sorted: what is drawn later is simply drawn on top. */
+const SIDE = 192, MAX = SIDE*SIDE, MARKS = 256, pts = new Float32Array(MAX*4), more = new Float32Array(MAX*4), info = new Float32Array(MARKS*4*3);
+const tex = (w, h) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE); return t; };
+const ptT = tex(SIDE, SIDE), inT = tex(MARKS, 3), moT = tex(SIDE, SIDE);
+const markP = program(`precision highp sampler2D; uniform sampler2D pt,inf,mo; out vec2 uw; uniform vec2 scale; out vec4 v; flat out vec4 a,b; flat out float sh;
+vec4 P(int i){ return texelFetch(pt,ivec2(i%${SIDE},i/${SIDE}),0); }
+float nose(float d,float w){ d=clamp(d/w,0.,1.); return sqrt(1.-(1.-d)*(1.-d)); }
+void main(){
+  int i=gl_VertexID/8, r=gl_VertexID%8; vec4 p=P(i); int m=int(p.w+.5);
+  a=texelFetch(inf,ivec2(m,0),0); b=texelFetch(inf,ivec2(m,1),0); vec4 c=texelFetch(inf,ivec2(m,2),0);   // a: width, head, length, kind   b: seeds   c: first, last
+  vec2 A=P(max(i-2,int(c.x))).xy, Z=P(min(i+2,int(c.y))).xy, e0=p.xy-A, e1=Z-p.xy, d=Z-A; float l=length(d), bend=dot(e0,e0)>1e-9&&dot(e1,e1)>1e-9?atan(e0.x*e1.y-e0.y*e1.x,dot(e0,e1))/(l*.5+1e-5):0.; d=l>1e-6?d/l:vec2(1.,0.);
+  vec2 O=texelFetch(mo,ivec2(i%${SIDE},i/${SIDE}),0).xy; float w=a.w>3.5?a.x:O.y, cap=1.; uw=vec2(O.x,w);                     // the whole brush is scaled along the stroke: width, bands, line, everything
+  if(a.w<3.5) cap=nose(p.z+.0005,w)*nose(a.y-p.z+.0005,w);
+  sh=r>5?1.:0.; float t=r>5?(r==6?-1.:1.):-1.+float(r)*.4; float half_=w*cap; vec2 q=p.xy;
+  if(r>5){ float soft=a.w>3.5?0.:min(.045,.014+w*.34); v=vec4(p.z,t,half_/(half_+soft),cap); half_+=soft; vec2 N=vec2(-d.y,d.x), off=vec2(.006,-.014); q+=a.w>3.5?off*1.6:N*dot(N,off); } else v=vec4(p.z,t*(a.w<1.5?cap:1.),w,cap);
+  float out_=half_*abs(t); if(t*bend>0.) out_=min(out_,.90/abs(bend));                          // the inside of a bend pinches instead of folding over
+  gl_Position=vec4((q+vec2(-d.y,d.x)*out_*sign(t))*scale,0.,1.); }`, `
+in vec4 v; in vec2 uw; flat in vec4 a,b; flat in float sh; out vec4 o; uniform sampler2D ramp,last; uniform vec3 band[${BANDS.length*5}]; uniform float T,px;
+float hash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+vec3 R_(float x,float row){ return texture(ramp,vec2(x,(mod(floor(row+.5),4.)+.5)/4.)).rgb; }
+void main(){
+  float w=uw.y, u_=uw.x, g=hash(gl_FragCoord.xy)-.5;
+  if(a.w>3.5){ vec2 uv=vec2(v.x/max(a.z,1e-5),v.y*.5+.5); vec4 c=sh>.5?vec4(.05,.01,.10,1.)*textureLod(last,uv,4.).a*.55:texture(last,uv,-.5); o=c*b.w; return; }
+  if(sh>.5){ float k=abs(v.y); o=vec4(.05,.01,.10,1.)*(1.-smoothstep(v.z*.55,1.,k))*.52*v.w; o*=1.+g*.25; return; }
+  float y=v.y*.5+.5, s=v.x, aa=px/w; vec3 c;
+  if(a.w<.5){                                                                  // ribbon
+    y+=.03*sin(u_*.7+b.x*20.)*sin(y*3.1416); float t=y*5., n=clamp(floor(t),0.,4.), f=t-n; vec3 k=band[int(b.y+.5)*5+int(n)]; float dir=mod(n,2.)<.5?1.:-.6, run=T*.05*dir, x=u_*2.5;
+    c=R_(s*.42+k.y+b.x-run,k.x+b.z); vec3 alt=R_(s*.42+k.y+b.x-run+.42,k.x+b.z+1.); float q,e, pat=fract(b.x*7.3+n*.371);
+    if(pat<.2){ q=abs(fract(x*.42+abs(f-.5)*.9-run*4.)-.5)*2.; e=fwidth(x)*.9; c=mix(c,alt,smoothstep(.5-e,.5+e,q)); }
+    else if(pat<.34){ q=length(vec2(fract(x*.62-run*5.)-.5,(f-.5)*.72)); e=fwidth(x)*.7; c=mix(c,vec3(1.,.95,.82),1.-smoothstep(.21-e,.21+e,q)); c=mix(c,alt*.6,1.-smoothstep(.10-e,.10+e,q)); }
+    else if(pat<.46){ q=abs(fract(x*.8-run*6.)-.5)*2.; e=fwidth(x)*1.6; c*=mix(1.,.35,smoothstep(.62-e,.62+e,q)); }
+    c*=.86+.26*sin(f*3.1416); float L=max(.075,aa*2.5); c*=mix(1.,.36,(1.-smoothstep(L*.5-aa,L*.5+aa,min(f,1.-f)))*step(.5,min(t,5.-t))*.9);
+  } else if(a.w<1.5){                                                          // zebra tube
+    float q=abs(fract(u_/2.1-T*.07-b.x)-.5)*2., e=fwidth(u_)/2.1*2., r=sin(y*3.1416); vec3 dark=vec3(.05,.03,.12)+vec3(.50,.52,.66)*pow(max(r,0.),9.);
+    c=mix(dark,vec3(1.,.985,.94)*(.70+.30*pow(max(r,0.),.6)),smoothstep(.5-e,.5+e,q));
+  } else if(a.w<2.5){                                                          // ink line: a flat shape with contours that run along it
+    c=vec3(1.,.975,.92)*(.90+.10*sin(y*3.1416)); float th=.045+.03*sin(u_*.4+b.x*9.), e=aa*.6; 
+    float l1=abs(y-(.30+.05*sin(u_*.33+b.x*12.))), l2=abs(y-(.40+.06*sin(u_*.33+b.x*12.))), on=step(a.x*2.,a.z)*smoothstep(.1,.25,s/a.z)*(1.-smoothstep(.70,.9,s/a.z));
+    c=mix(c,vec3(.05,.015,.07),max(1.-smoothstep(th*on*.8-e,th*on*.8+e,l1),(1.-smoothstep(th*on*.45-e,th*on*.45+e,l2)))*step(.01,on));
+    if(b.y>4.) c=mix(c,vec3(.05,.015,.07),smoothstep(.80-e,.80+e,y+.05*sin(u_*.5)));
+  } else {                                                                     // liquid: marbled, wet, lit from above
+    float u=y+.16*sin(u_*.45+T*.5+b.x*20.)+.08*sin(u_*1.1-T*.7+y*6.); float k=u*2.6+b.x*3.; vec3 m=R_(k*.22+b.x+s*.12-T*.03,b.y+b.z); float vein=abs(fract(k)-.5)*2., e=fwidth(k)*2.;
+    c=mix(m,R_(k*.22+b.x+.5,b.y+b.z+1.),smoothstep(.55-e,.55+e,vein)); c*=.62+.5*sin(clamp(y,0.,1.)*3.1416); float h=y-.72+.03*sin(u_*.7+T); c+=vec3(.95,.92,1.)*.75*smoothstep(.055,.02,abs(h))*smoothstep(.1,.5,sin(u_*.28+b.x*9.+T*.3)); }
+  float edge=a.w<1.5?v.w-abs(v.y):(1.-abs(v.y))*v.w, ink=a.w>1.5&&a.w<2.5?.17:.10; c=mix(vec3(.05,.015,.10),c,smoothstep(ink-aa,ink+aa,edge)); c+=g*.05;
+  o=vec4(c,1.); }`);
+const fieldP = program(`out vec2 uv; void main(){ vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.; uv=p*.5+.5; gl_Position=vec4(p,0.,1.); }`, `in vec2 uv; out vec4 o; uniform vec3 top,low;
+void main(){ float g=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5; vec3 c=mix(low,top,smoothstep(-.05,1.05,uv.y)); c*=1.-.5*smoothstep(.45,1.05,length((uv-.5)*1.25)); o=vec4(c+g/110.,1.); }`);
+
+const idx = gl.createBuffer(), none = gl.createVertexArray(); gl.bindVertexArray(none); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, MAX*80*4, gl.DYNAMIC_DRAW);
+let fresh = false, used = 0, nIdx = 0, nMarks = 0; const rest = new Float32Array(MAX*2), marks = [], pend = [];
+const lay = (from, to, lip = from) => {                                                      // put the stretch between two points on top of everything: shadow first, then the mark itself
+  const e = new Uint32Array((to-from)*6+(to-lip)*30); let k = 0;
+  for (let i = from; i < to; i++) { const a = i*8, b = a+8; e.set([a+6,a+7,b+6, b+6,a+7,b+7], k); k += 6; }
+  for (let i = lip; i < to; i++) for (let r = 0; r < 5; r++) { const a = i*8+r, b = a+8; e.set([a,a+1,b, b,a+1,b+1], k); k += 6; }
+  if ((nIdx+k) > MAX*80) return; gl.bindVertexArray(none); gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, nIdx*4, e); nIdx += k;
+};
+/* fat end to thin end, either way round, or swelling in the middle. thin parts can turn tighter, so they curl into volutes */
+const shapeOf = () => { const q = R(), k = TUNE.scale*(.55+.45*R()), b = .12+.2*R(); return q < .52 ? f => Math.exp(-k*Math.max(0, f-b)/(1-b)) : q < .72 ? f => Math.exp(-k*Math.max(0, 1-b-f)/(1-b)) : f => Math.exp(-k*.85*Math.pow(Math.abs(f-.45)/.55, 1.6)); };
+const begin = (kind, w, n, len) => {
+  if (nMarks >= MARKS || used+n > MAX) return null; const id = nMarks++, m = {id, kind, w, n, len, ds:len/(n-1), first:used, count:0, head:0, idx:nIdx, u:0, wide:w, prof:shapeOf()}; used += n;
+  info.set([w, 0, len, kind], id*4); info.set([R(), R()*BANDS.length|0, R()*4|0, 1], (MARKS+id)*4); info.set([m.first, m.first, 0, 0], (MARKS*2+id)*4); marks.push(m); return m;
+};
+const point = (m, x, y) => { const i = m.first+m.count; if (m.count >= m.n) return false; rest[i*2] = x; rest[i*2+1] = y; const d = drift(x, y); pts[i*4] = x+d[0]; pts[i*4+1] = y+d[1]; pts[i*4+2] = m.count*m.ds; pts[i*4+3] = m.id; { const f = m.count/(m.n-1); m.wide = m.kind === 4 ? m.w : Math.max(.0035, m.w*m.prof(f)); m.u += m.ds/m.wide; more[i*4] = m.u; more[i*4+1] = m.wide; fresh = true; } m.count++; m.head = (m.count-1)*m.ds; info[m.id*4+1] = m.head; info[(MARKS*2+m.id)*4+1] = i; return true; };
+const drift = () => [0, 0];
+
+/* ---- The wet ---- a real little fluid, 40 x 40, that every pen stroke and finger stirs and every point floats in */
+const G = 40, SPAN = 1.25, C = (G+2)*(G+2), fu = new Float32Array(C), fv = new Float32Array(C), gu = new Float32Array(C), gv = new Float32Array(C), pr = new Float32Array(C), dv = new Float32Array(C), at = (i, j) => i+j*(G+2), cell = 2*SPAN/G;
+const push = (x, y, u, v, r) => { const ci = (x+SPAN)/cell+.5, cj = (y+SPAN)/cell+.5, k = Math.ceil(r*2.2/cell); for (let j = Math.max(1, Math.floor(cj-k)); j <= Math.min(G, cj+k); j++) for (let i = Math.max(1, Math.floor(ci-k)); i <= Math.min(G, ci+k); i++) { const dx = (i-ci)*cell, dy = (j-cj)*cell, e = Math.exp(-(dx*dx+dy*dy)/(r*r)); fu[at(i, j)] += u*e; fv[at(i, j)] += v*e; } };
+const sample = (F, x, y) => { let a = (x+SPAN)/cell+.5, b = (y+SPAN)/cell+.5; a = a < .5 ? .5 : a > G+.5 ? G+.5 : a; b = b < .5 ? .5 : b > G+.5 ? G+.5 : b; const i = a|0, j = b|0, s = a-i, t = b-j, k = at(i, j); return (F[k]*(1-s)+F[k+1]*s)*(1-t)+(F[k+G+2]*(1-s)+F[k+G+3]*s)*t; };
+const flow = (dt, wet) => {
+  const t = T*.5; for (let j = 1; j <= G; j++) for (let i = 1; i <= G; i++) { const x = (i-.5)*cell-SPAN, y = (j-.5)*cell-SPAN, k = at(i, j); fu[k] += .10*wet*dt*Math.sin(y*6.1+t+1.7*Math.sin(x*3-t*.7)); fv[k] += .10*wet*dt*Math.sin(x*5.7-t*1.1+1.7*Math.sin(y*3.3+t*.6)); }
+  const drag = Math.exp(-dt*1.5);
+  for (let j = 1; j <= G; j++) for (let i = 1; i <= G; i++) { const k = at(i, j), x = (i-.5)*cell-SPAN-fu[k]*dt, y = (j-.5)*cell-SPAN-fv[k]*dt; gu[k] = sample(fu, x, y)*drag; gv[k] = sample(fv, x, y)*drag; }
+  for (let j = 1; j <= G; j++) for (let i = 1; i <= G; i++) { const k = at(i, j); dv[k] = (gu[k+1]-gu[k-1]+gv[k+G+2]-gv[k-G-2])*.5; }
+  for (let n = 0; n < 14; n++) for (let j = 1; j <= G; j++) for (let i = 1; i <= G; i++) { const k = at(i, j); pr[k] = (pr[k-1]+pr[k+1]+pr[k-G-2]+pr[k+G+2]-dv[k])*.25; }
+  for (let j = 1; j <= G; j++) for (let i = 1; i <= G; i++) { const k = at(i, j); fu[k] = gu[k]-.5*(pr[k+1]-pr[k-1]); fv[k] = gv[k]-.5*(pr[k+G+2]-pr[k-G-2]); }
+};
+const float_ = (dt, wet) => {
+  const back = 1-Math.exp(-dt*.5/Math.max(.5, wet));
+  for (const m of marks) { const e = m.first+m.count, g = m.kind === 4 ? 0 : .22, loose = m.kind === 4 ? .25 : 1; let px = 0, py = 0;
+    for (let i = m.first; i < e; i++) { const k = i*4, x = pts[k], y = pts[k+1]; let ox = x+sample(fu, x, y)*dt*loose-rest[i*2], oy = y+sample(fv, x, y)*dt*loose-rest[i*2+1]; ox -= ox*back; oy -= oy*back;
+      const l = Math.hypot(ox, oy), cap = .30; if (l > cap) { const q = cap/l; ox *= q; oy *= q; }
+      if (i > m.first && i < e-1) { const nx = pts[k+4]-rest[i*2+2], ny = pts[k+5]-rest[i*2+3]; ox += ((px+nx)*.5-ox)*g; oy += ((py+ny)*.5-oy)*g; }            // a mark is a line, so its points keep to their neighbours
+      px = ox; py = oy; pts[k] = rest[i*2]+ox; pts[k+1] = rest[i*2+1]+oy; } }
+};
+
+const ROUND = () => Math.min(W, H)/unit/2*.53;
+
+/* ---- A finished drawing becomes a mark ---- */
+const S = 1024, stampT = gl.createTexture(), stampF = gl.createFramebuffer(), manyF = gl.createFramebuffer(), manyB = gl.createRenderbuffer(), copyT = [0, 1].map(() => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 11, gl.RGBA8, S, S); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE); return t; });
+gl.bindRenderbuffer(gl.RENDERBUFFER, manyB); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, Math.min(4, gl.getParameter(gl.MAX_SAMPLES)), gl.RGBA8, S, S); gl.bindFramebuffer(gl.FRAMEBUFFER, manyF); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, manyB);
+let lastT = 0, hasLast = false; const stamps = [];
+const paint = (sx, sy, px) => {
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, ptT); if (used) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SIDE, Math.ceil(used/SIDE), gl.RGBA, gl.FLOAT, pts); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, inT); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MARKS, 3, gl.RGBA, gl.FLOAT, info);
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, moT); if (fresh && used) { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SIDE, Math.ceil(used/SIDE), gl.RGBA, gl.FLOAT, more); fresh = false; }
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, copyT[lastT]); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, ramp);
+  gl.useProgram(markP.p); gl.uniform1i(markP.u.ramp, 0); gl.uniform1i(markP.u.pt, 1); gl.uniform1i(markP.u.inf, 2); gl.uniform1i(markP.u.last, 3); gl.uniform1i(markP.u.mo, 4); gl.uniform2f(markP.u.scale, sx, sy); gl.uniform1f(markP.u.T, T); gl.uniform1f(markP.u.px, px); gl.uniform3fv(markP.u['band[0]'], bandU);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.bindVertexArray(none); gl.drawElements(gl.TRIANGLES, nIdx, gl.UNSIGNED_INT, 0); gl.disable(gl.BLEND);
+};
+const bandU = new Float32Array(BANDS.flat().flatMap(([a, b]) => [a, b, 0]));
+const place = (s, x, y, w, rot) => { const m = s.m, c = Math.cos(rot), n = Math.sin(rot); for (let i = 0; i < m.n; i++) { const u = (i/(m.n-1)*2-1)*w, k = m.first+i, jump = !s.set; const dx = pts[k*4]-rest[k*2], dy = pts[k*4+1]-rest[k*2+1]; rest[k*2] = x+c*u; rest[k*2+1] = y+n*u; pts[k*4] = rest[k*2]+(jump ? 0 : dx); pts[k*4+1] = rest[k*2+1]+(jump ? 0 : dy); } s.set = true; info[m.id*4] = w; };
+const stamp = (x, y, w, rot, from) => { const m = begin(4, w, 9, 2); if (!m) return null; for (let i = 0; i < m.n; i++) point(m, 0, 0); const s = {m, x, y, w, rot, t:0, from}; place(s, from ? from.x : x, from ? from.y : y, from ? from.w : w*.01, from ? from.rot : rot); lay(m.first, m.first+m.n-1); stamps.push(s); return s; };
+const finish = () => {
+  let far = .3; for (const m of marks) for (let i = m.first; i < m.first+m.count; i += 3) far = Math.max(far, Math.max(Math.abs(pts[i*4]), Math.abs(pts[i*4+1]))+m.w*1.3+.03);
+  const next = 1-lastT; gl.bindFramebuffer(gl.FRAMEBUFFER, manyF); gl.viewport(0, 0, S, S); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); paint(1/far, 1/far, 2*far/S);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, stampF); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, copyT[next], 0); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, manyF); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, stampF); gl.blitFramebuffer(0, 0, S, S, 0, 0, S, S, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, copyT[next]); gl.generateMipmap(gl.TEXTURE_2D); lastT = next; hasLast = true;
+  used = nIdx = nMarks = 0; marks.length = stamps.length = 0; pen = null; fu.fill(0); fv.fill(0);
+  const a = R()*6.283, d = ROUND()*.35; stamp(Math.cos(a)*d, Math.sin(a)*d, far*.30, (R()-.5)*1.4, {x:0, y:0, w:far, rot:0});
+  turnNo++; old = rule; rule = RULES[turnNo < 4 ? turnNo : R()*RULES.length|0]; if (rule === old) rule = RULES[(RULES.indexOf(rule)+1)%RULES.length]; fade = 0; tidy();
+};
+
+/* ---- Your hand ----
+   Hold still and the brush fattens. Pull, and the mark is stretched like cane: fat where you started, a thread at
+   your finger, and the whole slice, bands and line and all, rescaled along it on every frame until you let go.
+   A tap leaves a dot. */
+let pen = null, kind = 2, first = true; const NAMES = ['ribbon', 'zebra tube', 'ink line', 'liquid'], ring = document.getElementById('ring'), $ = id => document.getElementById(id);
+const tidy = () => { const busy = gone && !gone.done; $('undo').disabled = busy || (!marks.length && !gone); $('clear').disabled = busy || !marks.length; };
+const spot = e => [(e.clientX-W/2)/unit, (H/2-e.clientY)/unit];
+cv.addEventListener('pointerdown', e => { soundOn(); if (pen) return; empty(); const [x, y] = spot(e); pen = {id:e.pointerId, x, y, sx:x, sy:y, lx:x, ly:y, ox:x, oy:y, h:0, w:TUNE.thin, held:0, m:null}; try { cv.setPointerCapture(e.pointerId); } catch (_) {} if (first) { first = false; hint.className = 'gone'; } plunk(e.clientX/W, 1-e.clientY/H); });
+/* phones start a text selection or magnifier on a long press: the field refuses it. The saved picture is left alone so it can be held */
+cv.addEventListener('touchstart', e => e.preventDefault(), {passive:false});
+for (const n of ['contextmenu','selectstart','dragstart']) document.addEventListener(n, e => { if (!(e.target.closest && e.target.closest('#keep img'))) e.preventDefault(); });
+cv.addEventListener('pointermove', e => { if (pen && pen.id === e.pointerId) [pen.x, pen.y] = spot(e); });
+const lift = e => { if (!pen || pen.id !== e.pointerId) return; const p = pen; pen = null; ring.style.opacity = 0;
+  if (!p.m) { { gone = null; const m = begin(kind, p.w, 8, p.w*1.1); if (m) { m.prof = () => 1; const a = R()*6.283; for (let i = 0; i < 8; i++) { const q = (i/7-.5)*p.w*1.1; point(m, p.x+Math.cos(a)*q, p.y+Math.sin(a)*q); } lay(m.first, m.first+7); } } }
+  else { pen = p; p.sx = p.x; p.sy = p.y; handDraw(1/60, true); pen = null; used = p.m.first+p.m.count; p.m.n = p.m.count; }        // finish right where you lifted
+  tidy(); if (used > MAX-900 || nMarks > MARKS-6) hint.textContent = 'This field is full. Save it or clear it', hint.className = ''; };                     
+for (const n of ['pointerup','pointercancel']) cv.addEventListener(n, lift);
+const stretch = m => { const n = m.count, k = TUNE.scale*.86; let u = 0, z = 0; for (let i = 1; i < n; i++) { const j = (m.first+i)*2; z += Math.hypot(rest[j]-rest[j-2], rest[j+1]-rest[j-1]); pts[(m.first+i)*4+2] = z; } m.head = z || 1e-4; info[m.id*4+1] = m.head; for (let i = 0; i < n; i++) { const d = pts[(m.first+i)*4+2], f = d/m.head, w = Math.max(.0035, m.w*Math.exp(-k*Math.max(0, f-.10)/.90*Math.min(1, m.head/(m.w*5)))); u += (i ? d-pts[(m.first+i-1)*4+2] : 0)/w; more[(m.first+i)*4] = u; more[(m.first+i)*4+1] = w; } info[m.id*4+2] = Math.max(.05, m.head); fresh = true; };
+const handDraw = (dt, end) => {
+  const o = pen; if (!o) return; const k = 1-Math.exp(-dt*20); o.sx += (o.x-o.sx)*k; o.sy += (o.y-o.sy)*k;
+  if (!o.m) { const moved = Math.hypot(o.x-o.ox, o.y-o.oy); if (moved < .022) { o.held += dt; if (o.held > .12) o.w = Math.min(TUNE.fat, o.w+TUNE.grow*dt*(1+o.held)); const d = o.w*2*unit; ring.style.cssText = `width:${d}px;height:${d}px;left:${W/2+o.x*unit}px;top:${H/2-o.y*unit}px;opacity:${o.held > .12 ? 1 : 0}`; return; }
+    ring.style.opacity = 0; if (o.held < .12) o.w = TUNE.thin+.018; const ds = Math.max(.0065, o.w*.09); gone = null; o.m = begin(kind, o.w, 64, 1); if (!o.m) { pen = null; return; } o.m.ds = ds; o.h = Math.atan2(o.sy-o.ly, o.sx-o.lx); point(o.m, o.lx, o.ly); }
+  const m = o.m, ds = m.ds, x0 = o.lx, y0 = o.ly, slack = end ? .004 : .008+m.w*.16, from = m.first+m.count-1; let n = 0;
+  while (Math.hypot(o.sx-o.lx, o.sy-o.ly) > slack && n++ < 120) {
+    if (m.count >= m.n) { if (m.first+m.n !== used || used+64 > MAX) break; m.n += 64; used += 64; }
+    let a = Math.atan2(o.sy-o.ly, o.sx-o.lx)-o.h; a -= Math.round(a/6.28318)*6.28318;
+    /* a gentle bend is drawn; a sharp one turns on the spot, so a stroke that doubles back folds over instead of driving around in a circle */
+    const sharp = Math.abs(a) > .45, go = sharp ? ds*.12 : ds; o.h += sharp ? Math.sign(a)*.26 : a*.55; o.lx += Math.cos(o.h)*go; o.ly += Math.sin(o.h)*go; point(m, o.lx, o.ly); }
+  /* the stretch just behind your finger is still soft: it relaxes, so corners round themselves and folds lie flat */
+  const tip = m.first+m.count-1, soft = Math.max(m.first+1, tip-Math.ceil(m.w*2.2/ds)-6);
+  for (let it = 0; it < 14; it++) for (let i = soft; i < tip; i++) { const j = i*2, dx = (rest[j-2]+rest[j+2])*.25-rest[j]*.5, dy = (rest[j-1]+rest[j+3])*.25-rest[j+1]*.5; rest[j] += dx; rest[j+1] += dy; pts[i*4] += dx; pts[i*4+1] += dy; }
+  /* and the fat end lies straight for its own width, so it always starts round */
+  { let e = 1; while (e < m.count-1 && pts[(m.first+e)*4+2] < m.w*1.25) e++; const A = m.first*2, B = (m.first+e)*2; if (e > 2) for (let i = 1; i < e; i++) { const j = A+i*2, k = .22*(1-i/e), dx = (rest[A]+(rest[B]-rest[A])*i/e-rest[j])*k, dy = (rest[A+1]+(rest[B+1]-rest[A+1])*i/e-rest[j+1])*k; rest[j] += dx; rest[j+1] += dy; pts[(m.first+i)*4] += dx; pts[(m.first+i)*4+1] += dy; } }
+  const to = m.first+m.count-1; if (to > from) { lay(from, to, Math.max(m.first, from-3)); stretch(m); push(o.lx, o.ly, (o.lx-x0)*1.3*TUNE.wet, (o.ly-y0)*1.3*TUNE.wet, .05+m.w*.5); tidy(); }
+};
+$('mat').onclick = () => { kind = [1, 3, 0, 2][kind]; $('mat').dataset.k = kind; $('mat').setAttribute('aria-label', `Material: ${NAMES[kind]}. Tap to change`); };
+$('undo').onclick = () => { if (pen) return; if (!marks.length) { if (gone && gone.done) { ({used, nIdx, nMarks} = gone); marks.push(...gone.marks); old = rule; rule = gone.rule; fade = 0; gone = null; fresh = true; hint.className = 'gone'; tidy(); } return; } const m = marks.pop(); nIdx = m.idx; used = m.first; nMarks = m.id; tidy(); };
+/* clearing drops the drawing away and gives you a new field. undo brings it back, until you make the next mark */
+let gone = null, zoom = 1; const empty = () => { if (!gone || gone.done) return; gone.done = true; zoom = 1; used = nIdx = nMarks = 0; marks.length = 0; fu.fill(0); fv.fill(0); tidy(); };
+const clear = () => { if (pen || !marks.length || (gone && !gone.done)) return; gone = {used, nIdx, nMarks, marks:marks.slice(), rule, done:false}; turnNo++; old = rule; rule = RULES[turnNo%RULES.length]; fade = 0; tidy(); };
+$('clear').onclick = clear;
+let snap = false; $('save').onclick = () => { snap = true; };
+$('keep').onclick = e => { if (e.target.tagName !== 'IMG') $('keep').className = ''; };
+
+/* ---- Sound: every mark is a voice coming in, and the choir fills up as the pile does ---- */
+let snd = null, wanted = false, muted = false;
+const button = document.getElementById('sound');
+/* semitones above a low D. the bottom stays put and the top moves by small steps, like singers do */
+const CHORDS = [[0,7,12,19,24,28,31,36], [0,7,12,21,24,29,33,38], [0,7,12,19,26,28,33,35], [0,7,12,21,26,28,31,40]];
+/* pure tuning, not piano tuning: every note is a whole-number ratio of the low D, so the harmonics lock together */
+const PURE = [1, 16/15, 9/8, 6/5, 5/4, 4/3, 45/32, 3/2, 8/5, 5/3, 9/5, 15/8], LOW = 73.42;
+const pitch = n => LOW*PURE[n%12]*Math.pow(2, Math.floor(n/12));
+const OVER = [8, 9, 10, 12, 15, 16, 18, 20, 24, 30];        // which harmonics of the low D glow
+const makeSound = () => {
+  const ac = new (window.AudioContext || window.webkitAudioContext)({latencyHint:'playback'}), now = ac.currentTime;
+  const G_ = v => { const g = ac.createGain(); g.gain.value = v; return g; }, F_ = (type, f, q = .7) => { const b = ac.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
+  const P_ = v => { if (!ac.createStereoPanner) return G_(1); const p = ac.createStereoPanner(); p.pan.value = v; return p; };
+  const master = G_(0), limit = ac.createDynamicsCompressor(); limit.threshold.value = -12; limit.knee.value = 12; limit.ratio.value = 5; limit.attack.value = .02; limit.release.value = .4;
+  const out = G_(.8); master.connect(out); out.connect(limit); limit.connect(ac.destination);
+  /* the mouth: everyone sings through the same four resonances */
+  const throat = G_(1.15), mouth = [[330,5,1],[800,7,.5],[2600,9,.10],[3500,9,.05]].map(([f, q, v]) => { const b = F_('bandpass', f, q), g = G_(v); throat.connect(b); b.connect(g); return {b, g}; });
+  const chest = F_('lowpass', 420, .5), body = G_(.30), choir = G_(.8); throat.connect(chest); chest.connect(body); body.connect(choir); for (const m of mouth) m.g.connect(choir);
+  /* the room: eight seconds of stone */
+  const len = ac.sampleRate*8|0, ir = ac.createBuffer(2, len, ac.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); let lp = 0;
+    for (let i = 0; i < len; i++) { const u = i/len; lp += ((R()*2-1)-lp)*(.60-.48*u); d[i] = lp*Math.min(1, i/(ac.sampleRate*.04))*Math.exp(-u*6.5); } }
+  const room = ac.createConvolver(); room.buffer = ir; const wet = G_(1.05), dry = G_(.30); room.connect(wet); wet.connect(master); choir.connect(dry); dry.connect(master);
+  /* space chorus: six slowly drifting copies, three to each side. when a left one bends sharp its partner on the right bends flat */
+  const wide = G_(.40*TUNE.chorus), pre = F_('highpass', 130, .5); choir.connect(pre);
+  [[.013,.0032,.11],[.021,.0044,.17],[.031,.0026,.43]].forEach(([mid, deep, rate], i) => {
+    const lfo = ac.createOscillator(); lfo.frequency.value = rate;
+    for (const side of [-1, 1]) { const d = ac.createDelay(.1), g = G_(deep*side), p = P_(side*(1-i*.12)); d.delayTime.value = mid+(side > 0 ? .0037 : 0); lfo.connect(g); g.connect(d.delayTime); pre.connect(d); d.connect(p); p.connect(wide); }
+    lfo.start(now+i*.9);
+  });
+  wide.connect(master);
+  /* long echoes that cross from side to side and get darker as they go */
+  const el = ac.createDelay(2), er = ac.createDelay(2), dl = F_('lowpass', 1900, .4), dr = F_('lowpass', 1500, .4), fl = G_(.52), fr = G_(.52), pl = P_(-.85), pr = P_(.85), tail = G_(.26);
+  el.delayTime.value = TUNE.breath/8; er.delayTime.value = TUNE.breath/6; const intoEcho = G_(.55); wide.connect(intoEcho); intoEcho.connect(el); el.connect(dl); dl.connect(fl); fl.connect(er); er.connect(dr); dr.connect(fr); fr.connect(el); dl.connect(pl); dr.connect(pr); pl.connect(tail); pr.connect(tail); tail.connect(master); tail.connect(room);
+  const toRoom = G_(.55); choir.connect(toRoom); wide.connect(room); toRoom.connect(room);
+  /* the halo: each overtone is two pure tones, one per ear, a hair apart, so it turns slowly in your head */
+  const halo = G_(TUNE.halo), glow = OVER.map((h, i) => { const g = G_(0); g.connect(halo);
+    for (const side of [-1, 1]) { const o = ac.createOscillator(), p = P_(side*.8); o.frequency.value = LOW*h+side*(.12+.05*i); o.connect(p); p.connect(g); o.start(); } return g; });
+  halo.connect(room); const near = G_(.35); halo.connect(near); near.connect(master); const ripple = G_(.4); halo.connect(ripple); ripple.connect(el);
+  /* each voice is three singers, never quite in tune with each other, each with their own vibrato */
+  const voices = CHORDS[0].map((n, j) => {
+    const out = G_(0), pan = P_((j%2 ? 1 : -1)*(j < 2 ? .1 : .2+j*.07)), who = []; out.connect(pan); pan.connect(throat);
+    for (let i = 0; i < 3; i++) {
+      const o = ac.createOscillator(), g = G_(.33), wob = ac.createOscillator(), deep = G_(j < 2 ? 4 : 7+R()*7); o.type = 'sawtooth'; o.frequency.value = pitch(n); o.detune.value = (i-1)*8+(R()-.5)*5;
+      wob.frequency.value = 4.3+R()*1.3; wob.connect(deep); deep.connect(o.detune); o.connect(g); g.connect(out); o.start(); wob.start(now+R()*.3); who.push(o);
+    }
+    return {out, who};
+  });
+  return {ac, master, throat, mouth, voices, glow, G_, F_, P_, t0:now+.1, chord:0, hand:0, next:0};
+};
+/* one swell: up slowly, down slowly, never quite to nothing */
+const swellAt = b => .5-.5*Math.cos(b*6.2832);
+/* a tap adds a singer, higher up the screen is higher up the choir */
+const plunk = (x, y) => {
+  if (!snd || muted) return; const {ac, throat, G_, P_} = snd, at = ac.currentTime+.02, g = G_(0), p = P_((x*2-1)*.7), n = CHORDS[snd.chord][Math.max(2, Math.min(7, 2+y*6|0))]+(y > .5 ? 12 : 0);
+  g.gain.setTargetAtTime(.20, at, .14); g.gain.setTargetAtTime(0, at+.7, .9); g.connect(p); p.connect(throat);
+  for (const c of [-7, 6]) { const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = pitch(n); o.detune.setValueAtTime(c-45, at); o.detune.setTargetAtTime(c, at, .09); o.connect(g); o.start(at); o.stop(at+6); }
+};
+
+
+const play = () => {
+  if (!snd || snd.ac.state !== 'running') return; const t = snd.ac.currentTime; snd.hand += ((pen ? 1 : 0)-snd.hand)*.04;
+  if (t < snd.next) return; snd.next = t+.05;
+  const b = T/TUNE.breath, f = Math.min(1, nMarks/TUNE.full), full = .08+.92*Math.pow(f, .8), set = Math.floor(b/TUNE.chord)%CHORDS.length;
+  if (set !== snd.chord) { snd.chord = set; snd.voices.forEach((v, j) => v.who.forEach((o, i) => o.frequency.setTargetAtTime(pitch(CHORDS[set][j]), t+j*.12+i*.07, .16))); }
+  snd.voices.forEach((v, j) => { const k = (j < 5 ? TUNE.hush : 0)+.62*Math.max(0, Math.min(1, full*8.5-j)), tilt = [.75,.8,1,.9,.8,.62,.52,.40][j]; v.out.gain.setTargetAtTime(k*tilt*(.4+.6*swellAt(b-j*.035)), t, .5); });
+  const c1 = 4.5-4.5*Math.cos(b*.62), c2 = 4.5+4.5*Math.sin(b*.391+1), lit = (.10+.90*full)*.8*(.45+.55*swellAt(b-.3));
+  snd.glow.forEach((g, i) => g.gain.setTargetAtTime(.17*lit*Math.pow(8/OVER[i], .55)*(Math.exp(-(i-c1)*(i-c1)*.9)+.7*Math.exp(-(i-c2)*(i-c2)*.9)), t, .22));
+  const ah = Math.min(1, full*.6+snd.hand*.3+.12*swellAt(b));
+  [[330,800],[800,1220],[2600,2900],[3500,3600]].forEach(([lo, hi], i) => { snd.mouth[i].b.frequency.setTargetAtTime(lo+(hi-lo)*ah, t, .25); snd.mouth[i].g.gain.setTargetAtTime([1,.5+.25*ah,.10+.26*ah,.05+.15*ah][i], t, .25); });
+};
+const soundOn = () => {
+  if (muted) return;
+  try { if (!snd) snd = makeSound(); } catch (e) { return; }
+  if (snd.ac.state !== 'running') snd.ac.resume().catch(() => {});
+  if (!wanted) { wanted = true; snd.master.gain.setTargetAtTime(TUNE.volume, snd.ac.currentTime+.05, 1.1); button.setAttribute('aria-pressed', 'true'); }
+};
+button.addEventListener('click', () => {
+  if (wanted) { muted = true; wanted = false; snd.master.gain.setTargetAtTime(0, snd.ac.currentTime, .15); button.setAttribute('aria-pressed', 'false'); }
+  else { muted = false; soundOn(); }
+});
+
+
+let W = 0, H = 0, unit = 1, quality = 1, T = 0, res = 1;
+const resize = () => { if (!innerWidth || !innerHeight) return; W = innerWidth; H = innerHeight; res = Math.min(devicePixelRatio || 1, 2)*quality; cv.width = W*res; cv.height = H*res; unit = Math.sqrt(W*H)*.70; };
+addEventListener('resize', resize); resize();
+
+let rule = RULES[0], old = rule, turnNo = 0, fade = 1; const mix = (a, b, k) => a.map((v, i) => v+(b[i]-v)*k);
+const step = dt => {
+  T += dt; fade = Math.min(1, fade+dt/2.4);
+  for (const s of stamps) if (s.t < 1) { const d = s.from ? 2.6 : .55; s.t = Math.min(1, s.t+dt/d); if (s.t === 1) tidy(); const u = s.t, e = s.from ? u*u*u*(u*(u*6-15)+10) : 1+2.2*Math.pow(u-1, 3)+1.2*Math.pow(u-1, 2), f = s.from || {x:s.x, y:s.y, w:0, rot:s.rot-.5}; place(s, f.x+(s.x-f.x)*e, f.y+(s.y-f.y)*e, s.from ? f.w*Math.pow(s.w/f.w, e) : s.w*Math.max(.01, e), f.rot+(s.rot-f.rot)*e); }
+  if (gone && !gone.done) { zoom = Math.max(0, zoom-dt*2.2); if (!zoom) empty(); }
+  handDraw(dt);
+  const wet = rule.wet*TUNE.wet; flow(dt, wet); float_(dt, wet);
+};
+let last = 0, slow = 0, hush = 3;
+const frame = now => {
+  requestAnimationFrame(frame); if (!W) return resize();
+  const raw = Math.min(.1, (now-last)/1000 || .016), dt = Math.min(raw, .033); last = now;
+  slow = slow*.97+raw*.03; hush -= raw; if (hush < 0 && slow > .025 && quality > .5) { quality *= .82; hush = 2.5; slow = .016; resize(); }
+  step(dt); play();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height); gl.useProgram(fieldP.p); gl.uniform3fv(fieldP.u.top, mix(old.top, rule.top, fade)); gl.uniform3fv(fieldP.u.low, mix(old.low, rule.low, fade)); gl.bindVertexArray(none); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  const z = zoom*zoom*(3-2*zoom); if (z > .002) paint(2*unit/W*z, 2*unit/H*z, 1/(unit*res*z));
+  if (snap) { snap = false; $('keep').querySelector('img').src = cv.toDataURL('image/jpeg', .94); $('keep').className = 'open'; }
+};
+requestAnimationFrame(frame);
+cv.addEventListener('webglcontextlost', () => setTimeout(() => location.reload(), 300));
+}
+}
+</script>
+</body>
+</html>
