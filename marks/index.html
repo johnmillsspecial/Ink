@@ -32,6 +32,7 @@ const TUNE = {
   fast: .26,        // and by the end
   pen: 1.25,        // how fast a mark is drawn
   size: .66,        // how much of the screen's short side the object fills
+  scale: 2.3,       // how much a mark shrinks from its fat end to its thin end (0 = a plain tube)
   wet: 1,           // how easily marks push each other around
   clones: .13,      // how often the last drawing is stamped into this one
   rest: 7,          // seconds to look at a finished drawing
@@ -90,66 +91,68 @@ const ramp = gl.createTexture(); {
 /* ---- Marks ----
    Every mark is a line of points. The points live in a small texture; the GPU gives them width, bands and a shadow.
    Nothing is ever erased or sorted: what is drawn later is simply drawn on top. */
-const SIDE = 128, MAX = SIDE*SIDE, MARKS = 256, pts = new Float32Array(MAX*4), info = new Float32Array(MARKS*4*3);
+const SIDE = 128, MAX = SIDE*SIDE, MARKS = 256, pts = new Float32Array(MAX*4), more = new Float32Array(MAX*4), info = new Float32Array(MARKS*4*3);
 const tex = (w, h) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE); return t; };
-const ptT = tex(SIDE, SIDE), inT = tex(MARKS, 3);
-const markP = program(`precision highp sampler2D; uniform sampler2D pt,inf; uniform vec2 scale; out vec4 v; flat out vec4 a,b; flat out float sh;
+const ptT = tex(SIDE, SIDE), inT = tex(MARKS, 3), moT = tex(SIDE, SIDE);
+const markP = program(`precision highp sampler2D; uniform sampler2D pt,inf,mo; out vec2 uw; uniform vec2 scale; out vec4 v; flat out vec4 a,b; flat out float sh;
 vec4 P(int i){ return texelFetch(pt,ivec2(i%${SIDE},i/${SIDE}),0); }
 float nose(float d,float w){ d=clamp(d/w,0.,1.); return sqrt(1.-(1.-d)*(1.-d)); }
 void main(){
   int i=gl_VertexID/8, r=gl_VertexID%8; vec4 p=P(i); int m=int(p.w+.5);
   a=texelFetch(inf,ivec2(m,0),0); b=texelFetch(inf,ivec2(m,1),0); vec4 c=texelFetch(inf,ivec2(m,2),0);   // a: width, head, length, kind   b: seeds   c: first, last
   vec2 A=P(max(i-2,int(c.x))).xy, Z=P(min(i+2,int(c.y))).xy, e0=p.xy-A, e1=Z-p.xy, d=Z-A; float l=length(d), bend=dot(e0,e0)>1e-9&&dot(e1,e1)>1e-9?atan(e0.x*e1.y-e0.y*e1.x,dot(e0,e1))/(l*.5+1e-5):0.; d=l>1e-6?d/l:vec2(1.,0.);
-  float w=a.x, cap=1.; if(a.w<3.5){ cap=nose(p.z+.0005,w)*nose(a.y-p.z+.0005,w); float f=p.z/max(a.z,.01);
-    if(a.w>1.5) w*=mix(.42,1.25,pow(sin(3.1416*clamp(f*.94+.03,0.,1.)),.8))*(1.+.16*sin(p.z*9.+b.x*6.)); }
+  vec2 O=texelFetch(mo,ivec2(i%${SIDE},i/${SIDE}),0).xy; float w=a.w>3.5?a.x:O.y, cap=1.; uw=vec2(O.x,w);                     // the whole brush is scaled along the stroke: width, bands, line, everything
+  if(a.w<3.5) cap=nose(p.z+.0005,w)*nose(a.y-p.z+.0005,w);
   sh=r>5?1.:0.; float t=r>5?(r==6?-1.:1.):-1.+float(r)*.4; float half_=w*cap; vec2 q=p.xy;
   if(r>5){ float soft=a.w>3.5?0.:.018+w*.55; v=vec4(p.z,t,half_/(half_+soft),cap); half_+=soft; vec2 N=vec2(-d.y,d.x), off=vec2(.006,-.014); q+=a.w>3.5?off*1.6:N*dot(N,off); } else v=vec4(p.z,t*(a.w<1.5?cap:1.),w,cap);
   float out_=half_*abs(t); if(t*bend>0.) out_=min(out_,.90/abs(bend));                          // the inside of a bend pinches instead of folding over
   gl_Position=vec4((q+vec2(-d.y,d.x)*out_*sign(t))*scale,0.,1.); }`, `
-in vec4 v; flat in vec4 a,b; flat in float sh; out vec4 o; uniform sampler2D ramp,last; uniform vec3 band[${BANDS.length*5}]; uniform float T,px;
+in vec4 v; in vec2 uw; flat in vec4 a,b; flat in float sh; out vec4 o; uniform sampler2D ramp,last; uniform vec3 band[${BANDS.length*5}]; uniform float T,px;
 float hash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
 vec3 R_(float x,float row){ return texture(ramp,vec2(x,(mod(floor(row+.5),4.)+.5)/4.)).rgb; }
 void main(){
-  float w=a.x, g=hash(gl_FragCoord.xy)-.5;
+  float w=uw.y, u_=uw.x, g=hash(gl_FragCoord.xy)-.5;
   if(a.w>3.5){ vec2 uv=vec2(v.x/max(a.z,1e-5),v.y*.5+.5); vec4 c=sh>.5?vec4(.05,.01,.10,1.)*textureLod(last,uv,4.).a*.55:texture(last,uv,-.5); o=c*b.w; return; }
   if(sh>.5){ float k=abs(v.y); o=vec4(.05,.01,.10,1.)*(1.-smoothstep(v.z*.55,1.,k))*.62*v.w; o*=1.+g*.25; return; }
   float y=v.y*.5+.5, s=v.x, aa=px/w; vec3 c;
   if(a.w<.5){                                                                  // ribbon
-    y+=.03*sin(s*9.+b.x*20.)*sin(y*3.1416); float t=y*5., n=clamp(floor(t),0.,4.), f=t-n; vec3 k=band[int(b.y+.5)*5+int(n)]; float dir=mod(n,2.)<.5?1.:-.6, run=T*.05*dir, x=s/(w*.4);
+    y+=.03*sin(u_*.7+b.x*20.)*sin(y*3.1416); float t=y*5., n=clamp(floor(t),0.,4.), f=t-n; vec3 k=band[int(b.y+.5)*5+int(n)]; float dir=mod(n,2.)<.5?1.:-.6, run=T*.05*dir, x=u_*2.5;
     c=R_(s*.42+k.y+b.x-run,k.x+b.z); vec3 alt=R_(s*.42+k.y+b.x-run+.42,k.x+b.z+1.); float q,e, pat=fract(b.x*7.3+n*.371);
     if(pat<.2){ q=abs(fract(x*.42+abs(f-.5)*.9-run*4.)-.5)*2.; e=fwidth(x)*.9; c=mix(c,alt,smoothstep(.5-e,.5+e,q)); }
     else if(pat<.34){ q=length(vec2(fract(x*.62-run*5.)-.5,(f-.5)*.72)); e=fwidth(x)*.7; c=mix(c,vec3(1.,.95,.82),1.-smoothstep(.21-e,.21+e,q)); c=mix(c,alt*.6,1.-smoothstep(.10-e,.10+e,q)); }
     else if(pat<.46){ q=abs(fract(x*.8-run*6.)-.5)*2.; e=fwidth(x)*1.6; c*=mix(1.,.35,smoothstep(.62-e,.62+e,q)); }
     c*=.86+.26*sin(f*3.1416); float L=max(.075,aa*2.5); c*=mix(1.,.36,(1.-smoothstep(L*.5-aa,L*.5+aa,min(f,1.-f)))*step(.5,min(t,5.-t))*.9);
   } else if(a.w<1.5){                                                          // zebra tube
-    float q=abs(fract(s/(w*2.1)-T*.07-b.x)-.5)*2., e=fwidth(s)/(w*2.1)*2., r=sin(y*3.1416); vec3 dark=vec3(.05,.03,.12)+vec3(.50,.52,.66)*pow(max(r,0.),9.);
+    float q=abs(fract(u_/2.1-T*.07-b.x)-.5)*2., e=fwidth(u_)/2.1*2., r=sin(y*3.1416); vec3 dark=vec3(.05,.03,.12)+vec3(.50,.52,.66)*pow(max(r,0.),9.);
     c=mix(dark,vec3(1.,.985,.94)*(.70+.30*pow(max(r,0.),.6)),smoothstep(.5-e,.5+e,q));
   } else if(a.w<2.5){                                                          // ink line: a flat shape with contours that run along it
-    c=vec3(1.,.975,.92)*(.90+.10*sin(y*3.1416)); float th=.045+.03*sin(s*5.+b.x*9.), e=aa*.6; 
-    float l1=abs(y-(.30+.05*sin(s*4.+b.x*12.))), l2=abs(y-(.40+.06*sin(s*4.+b.x*12.))), on=smoothstep(.1,.25,s/a.z)*(1.-smoothstep(.70,.9,s/a.z));
+    c=vec3(1.,.975,.92)*(.90+.10*sin(y*3.1416)); float th=.045+.03*sin(u_*.4+b.x*9.), e=aa*.6; 
+    float l1=abs(y-(.30+.05*sin(u_*.33+b.x*12.))), l2=abs(y-(.40+.06*sin(u_*.33+b.x*12.))), on=smoothstep(.1,.25,s/a.z)*(1.-smoothstep(.70,.9,s/a.z));
     c=mix(c,vec3(.05,.015,.07),max(1.-smoothstep(th*on*.8-e,th*on*.8+e,l1),(1.-smoothstep(th*on*.45-e,th*on*.45+e,l2)))*step(.01,on));
-    if(b.y>4.) c=mix(c,vec3(.05,.015,.07),smoothstep(.80-e,.80+e,y+.05*sin(s*7.)));
+    if(b.y>4.) c=mix(c,vec3(.05,.015,.07),smoothstep(.80-e,.80+e,y+.05*sin(u_*.5)));
   } else {                                                                     // liquid: marbled, wet, lit from above
-    float u=y+.16*sin(s*5.+T*.5+b.x*20.)+.08*sin(s*13.-T*.7+y*6.); float k=u*2.6+b.x*3.; vec3 m=R_(k*.22+b.x+s*.12-T*.03,b.y+b.z); float vein=abs(fract(k)-.5)*2., e=fwidth(k)*2.;
-    c=mix(m,R_(k*.22+b.x+.5,b.y+b.z+1.),smoothstep(.55-e,.55+e,vein)); c*=.62+.5*sin(clamp(y,0.,1.)*3.1416); float h=y-.72+.03*sin(s*8.+T); c+=vec3(.95,.92,1.)*.75*smoothstep(.055,.02,abs(h))*smoothstep(.1,.5,sin(s*3.1+b.x*9.+T*.3)); }
+    float u=y+.16*sin(u_*.45+T*.5+b.x*20.)+.08*sin(u_*1.1-T*.7+y*6.); float k=u*2.6+b.x*3.; vec3 m=R_(k*.22+b.x+s*.12-T*.03,b.y+b.z); float vein=abs(fract(k)-.5)*2., e=fwidth(k)*2.;
+    c=mix(m,R_(k*.22+b.x+.5,b.y+b.z+1.),smoothstep(.55-e,.55+e,vein)); c*=.62+.5*sin(clamp(y,0.,1.)*3.1416); float h=y-.72+.03*sin(u_*.7+T); c+=vec3(.95,.92,1.)*.75*smoothstep(.055,.02,abs(h))*smoothstep(.1,.5,sin(u_*.28+b.x*9.+T*.3)); }
   float edge=a.w<1.5?v.w-abs(v.y):(1.-abs(v.y))*v.w, ink=a.w>1.5&&a.w<2.5?.17:.10; c=mix(vec3(.05,.015,.10),c,smoothstep(ink-aa,ink+aa,edge)); c+=g*.05;
   o=vec4(c,1.); }`);
 const fieldP = program(`out vec2 uv; void main(){ vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.; uv=p*.5+.5; gl_Position=vec4(p,0.,1.); }`, `in vec2 uv; out vec4 o; uniform vec3 top,low;
 void main(){ float g=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5; vec3 c=mix(low,top,smoothstep(-.05,1.05,uv.y)); c*=1.-.5*smoothstep(.45,1.05,length((uv-.5)*1.25)); o=vec4(c+g/110.,1.); }`);
 
 const idx = gl.createBuffer(), none = gl.createVertexArray(); gl.bindVertexArray(none); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idx); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, MAX*80*4, gl.DYNAMIC_DRAW);
-let used = 0, nIdx = 0, nMarks = 0; const rest = new Float32Array(MAX*2), marks = [], pend = [];
+let fresh = false, used = 0, nIdx = 0, nMarks = 0; const rest = new Float32Array(MAX*2), marks = [], pend = [];
 const lay = (from, to, lip = from) => {                                                      // put the stretch between two points on top of everything: shadow first, then the mark itself
   const e = new Uint32Array((to-from)*6+(to-lip)*30); let k = 0;
   for (let i = from; i < to; i++) { const a = i*8, b = a+8; e.set([a+6,a+7,b+6, b+6,a+7,b+7], k); k += 6; }
   for (let i = lip; i < to; i++) for (let r = 0; r < 5; r++) { const a = i*8+r, b = a+8; e.set([a,a+1,b, b,a+1,b+1], k); k += 6; }
   if ((nIdx+k) > MAX*80) return; gl.bindVertexArray(none); gl.bufferSubData(gl.ELEMENT_ARRAY_BUFFER, nIdx*4, e); nIdx += k;
 };
+/* fat end to thin end, either way round, or swelling in the middle. thin parts can turn tighter, so they curl into volutes */
+const shapeOf = () => { const q = R(), k = TUNE.scale*(.55+.45*R()), b = .12+.2*R(); return q < .52 ? f => Math.exp(-k*Math.max(0, f-b)/(1-b)) : q < .72 ? f => Math.exp(-k*Math.max(0, 1-b-f)/(1-b)) : f => Math.exp(-k*.85*Math.pow(Math.abs(f-.45)/.55, 1.6)); };
 const begin = (kind, w, n, len) => {
-  if (nMarks >= MARKS || used+n > MAX) return null; const id = nMarks++, m = {id, kind, w, n, len, ds:len/(n-1), first:used, count:0, head:0}; used += n;
+  if (nMarks >= MARKS || used+n > MAX) return null; const id = nMarks++, m = {id, kind, w, n, len, ds:len/(n-1), first:used, count:0, head:0, u:0, wide:w, prof:shapeOf()}; used += n;
   info.set([w, 0, len, kind], id*4); info.set([R(), R()*BANDS.length|0, R()*4|0, 1], (MARKS+id)*4); info.set([m.first, m.first, 0, 0], (MARKS*2+id)*4); marks.push(m); return m;
 };
-const point = (m, x, y) => { const i = m.first+m.count; if (m.count >= m.n) return false; rest[i*2] = x; rest[i*2+1] = y; const d = drift(x, y); pts[i*4] = x+d[0]; pts[i*4+1] = y+d[1]; pts[i*4+2] = m.count*m.ds; pts[i*4+3] = m.id; m.count++; m.head = (m.count-1)*m.ds; info[m.id*4+1] = m.head; info[(MARKS*2+m.id)*4+1] = i; return true; };
+const point = (m, x, y) => { const i = m.first+m.count; if (m.count >= m.n) return false; rest[i*2] = x; rest[i*2+1] = y; const d = drift(x, y); pts[i*4] = x+d[0]; pts[i*4+1] = y+d[1]; pts[i*4+2] = m.count*m.ds; pts[i*4+3] = m.id; { const f = m.count/(m.n-1); m.wide = m.kind === 4 ? m.w : Math.max(.0035, m.w*m.prof(f)); m.u += m.ds/m.wide; more[i*4] = m.u; more[i*4+1] = m.wide; fresh = true; } m.count++; m.head = (m.count-1)*m.ds; info[m.id*4+1] = m.head; info[(MARKS*2+m.id)*4+1] = i; return true; };
 const drift = () => [0, 0];
 
 /* ---- The wet ---- a real little fluid, 40 x 40, that every pen stroke and finger stirs and every point floats in */
@@ -166,8 +169,8 @@ const flow = (dt, wet) => {
 };
 const float_ = (dt, wet) => {
   const back = 1-Math.exp(-dt*.5/Math.max(.5, wet));
-  for (const m of marks) { const e = m.first+m.count, g = m.kind === 4 ? 0 : .22; let px = 0, py = 0;
-    for (let i = m.first; i < e; i++) { const k = i*4, x = pts[k], y = pts[k+1]; let ox = x+sample(fu, x, y)*dt-rest[i*2], oy = y+sample(fv, x, y)*dt-rest[i*2+1]; ox -= ox*back; oy -= oy*back;
+  for (const m of marks) { const e = m.first+m.count, g = m.kind === 4 ? 0 : .22, loose = m.kind === 4 ? .25 : 1; let px = 0, py = 0;
+    for (let i = m.first; i < e; i++) { const k = i*4, x = pts[k], y = pts[k+1]; let ox = x+sample(fu, x, y)*dt*loose-rest[i*2], oy = y+sample(fv, x, y)*dt*loose-rest[i*2+1]; ox -= ox*back; oy -= oy*back;
       const l = Math.hypot(ox, oy), cap = .30; if (l > cap) { const q = cap/l; ox *= q; oy *= q; }
       if (i > m.first && i < e-1) { const nx = pts[k+4]-rest[i*2+2], ny = pts[k+5]-rest[i*2+3]; ox += ((px+nx)*.5-ox)*g; oy += ((py+ny)*.5-oy)*g; }            // a mark is a line, so its points keep to their neighbours
       px = ox; py = oy; pts[k] = rest[i*2]+ox; pts[k+1] = rest[i*2+1]+oy; } }
@@ -176,21 +179,20 @@ const float_ = (dt, wet) => {
 /* ---- The hand ---- how a mark wanders. Some drawings are made of hoops, some of swoops, some of curls */
 const ROUND = () => Math.min(W, H)/unit/2*TUNE.size*.80;
 const HANDS = {hoop:[.50,.20,.16], swoop:[.12,.66,.05], curl:[.34,.26,.30], wander:[.34,.34,.14]};
-const turn = p => { const q = R(), [a, b, c] = HANDS[rule.hand], r0 = p.m.w*1.35; if (R() < .68) p.side *= -1;
-  if (q < a) { const r = rule.hand === 'hoop' ? p.m.w*(1.5+2.2*R()) : r0; p.k = p.side/r; p.left = r*(rule.hand === 'hoop' ? 4+2.4*R() : 1.9+2.3*R()); } else if (q < a+b) { const r = p.m.w*2+.10+.22*R(); p.k = p.side/r; p.left = r*(.8+1.4*R()); }
-  else if (q < a+b+c) { const r = p.m.w*(1.4+.5*R()); p.k = p.side/r; p.left = r*(5.6+2.4*R()); } else { p.k = p.side*.8*R(); p.left = .08+.28*R(); } };
+const turn = p => { const q = R(), [a, b, c] = HANDS[rule.hand], w = p.m.wide, hoop = rule.hand === 'hoop'; if (R() < .68) p.side *= -1; const go = (rad, n) => { p.k = p.side/rad; p.left = rad*n*w; };   // a turn is so many widths across
+  if (q < a) go(hoop ? 1.5+1.9*R() : 1.35, hoop ? 4+2.4*R() : 1.9+2.3*R()); else if (q < a+b) go(2+(.10+.20*R())/(w+.03), .8+1.4*R()); else if (q < a+b+c) go(1.35+.5*R(), 5.6+2.4*R()); else { p.k = p.side*.03*R(); p.left = .06+.22*R(); } };
 const startPen = () => {
-  const f = made/TUNE.marks, big = .104-.052*f, w = .018+(big-.018)*Math.pow(R(), 1.35)*(R() < .08 ? 1.3 : 1), kind = rule.kinds[R()*rule.kinds.length|0], len = Math.min(2.4, w*(7+13*R())+.15), ds = Math.max(.011, w*.15), m = begin(kind, w, Math.ceil(len/ds)+1, len);
-  made++; if (!m) return; const reach = ROUND()*(.15+.85*Math.sqrt(f)), a = R()*6.283, d = made === 1 ? 0 : reach*Math.sqrt(R());
+  const f = made/TUNE.marks, big = (rule.hand === 'swoop' ? .102 : .124)-.058*f, w = .018+(big-.018)*Math.pow(R(), 1.35)*(R() < .08 ? 1.3 : 1), kind = rule.kinds[R()*rule.kinds.length|0], len = Math.min(2.6, w*(8+11*R())+.18), ds = Math.max(.0085, w*.10), m = begin(kind, w, Math.ceil(len/ds)+1, len);
+  made++; if (!m) return; const reach = ROUND()*(.15+.85*Math.sqrt(f))*(rule.hand === 'swoop' ? .86 : 1), a = R()*6.283, d = made === 1 ? 0 : reach*Math.sqrt(R());
   const p = {m, x:Math.cos(a)*d, y:Math.sin(a)*d, h:R()*6.283, k:0, bend:0, left:0, side:R() < .5 ? 1 : -1, go:0, lim:Math.max(reach, w*1.7)*(R() < .12 ? 1.2 : .96)}; if (made === 1) { p.x = -.16; p.y = -.05; p.h = .6; }
   turn(p); point(m, p.x, p.y); pens.push(p); sing(p.x, p.y, w);
 };
 const draw = (p, dt) => {
   p.go += dt*TUNE.pen*(.75+.5*Math.min(1, p.m.len))*(made < 4 ? .55 : 1); const m = p.m, from = m.first+m.count-1, x0 = p.x, y0 = p.y;
   while (p.go > m.ds && m.count < m.n) { p.go -= m.ds; if ((p.left -= m.ds) < 0) turn(p);
-    if (Math.hypot(p.x, p.y) > p.lim) { let d = Math.atan2(-p.y, -p.x)+.5*Math.sin(m.id)-p.h; d -= Math.round(d/6.28318)*6.28318; if (Math.abs(d) > .6) { p.k = Math.sign(d)/(m.w*1.45+.012); p.left = .05; p.side = Math.sign(d); } }
-    p.bend += (p.k-p.bend)*Math.min(1, m.ds/.035); p.h += p.bend*m.ds; p.x += Math.cos(p.h)*m.ds; p.y += Math.sin(p.h)*m.ds; point(m, p.x, p.y); }
-  const to = m.first+m.count-1; if (to > from) { lay(from, to, Math.max(m.first, from-3)); push(p.x, p.y, (p.x-x0)*1.1*rule.wet*TUNE.wet, (p.y-y0)*1.1*rule.wet*TUNE.wet, m.w*1.3+.05); }
+    if (Math.hypot(p.x, p.y) > p.lim) { let d = Math.atan2(-p.y, -p.x)+.5*Math.sin(m.id)-p.h; d -= Math.round(d/6.28318)*6.28318; if (Math.abs(d) > .6) { p.k = Math.sign(d)/(1.45+.012/m.wide); p.left = .05; p.side = Math.sign(d); } }
+    p.bend += (p.k/m.wide-p.bend)*Math.min(1, m.ds/(m.wide*.5+.008)); p.h += p.bend*m.ds; p.x += Math.cos(p.h)*m.ds; p.y += Math.sin(p.h)*m.ds; point(m, p.x, p.y); }
+  const to = m.first+m.count-1; if (to > from) { lay(from, to, Math.max(m.first, from-3)); push(p.x, p.y, (p.x-x0)*1.1*rule.wet*TUNE.wet, (p.y-y0)*1.1*rule.wet*TUNE.wet, m.wide*1.3+.04); }
   return m.count < m.n;
 };
 
@@ -200,8 +202,9 @@ gl.bindRenderbuffer(gl.RENDERBUFFER, manyB); gl.renderbufferStorageMultisample(g
 let lastT = 0, hasLast = false; const stamps = [];
 const paint = (sx, sy, px) => {
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, ptT); if (used) gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SIDE, Math.ceil(used/SIDE), gl.RGBA, gl.FLOAT, pts); gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, inT); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, MARKS, 3, gl.RGBA, gl.FLOAT, info);
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, moT); if (fresh && used) { gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SIDE, Math.ceil(used/SIDE), gl.RGBA, gl.FLOAT, more); fresh = false; }
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, copyT[lastT]); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, ramp);
-  gl.useProgram(markP.p); gl.uniform1i(markP.u.ramp, 0); gl.uniform1i(markP.u.pt, 1); gl.uniform1i(markP.u.inf, 2); gl.uniform1i(markP.u.last, 3); gl.uniform2f(markP.u.scale, sx, sy); gl.uniform1f(markP.u.T, T); gl.uniform1f(markP.u.px, px); gl.uniform3fv(markP.u['band[0]'], bandU);
+  gl.useProgram(markP.p); gl.uniform1i(markP.u.ramp, 0); gl.uniform1i(markP.u.pt, 1); gl.uniform1i(markP.u.inf, 2); gl.uniform1i(markP.u.last, 3); gl.uniform1i(markP.u.mo, 4); gl.uniform2f(markP.u.scale, sx, sy); gl.uniform1f(markP.u.T, T); gl.uniform1f(markP.u.px, px); gl.uniform3fv(markP.u['band[0]'], bandU);
   gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.bindVertexArray(none); gl.drawElements(gl.TRIANGLES, nIdx, gl.UNSIGNED_INT, 0); gl.disable(gl.BLEND);
 };
 const bandU = new Float32Array(BANDS.flat().flatMap(([a, b]) => [a, b, 0]));
@@ -220,14 +223,14 @@ const finish = () => {
 /* Fingers: you have a pen too */
 const touches = new Map(); let first = true;
 const spot = e => [(e.clientX-W/2)/unit, (H/2-e.clientY)/unit];
-cv.addEventListener('pointerdown', e => { const [x, y] = spot(e); touches.set(e.pointerId, {x, y, sx:x, sy:y, lx:x, ly:y, m:null, w:.022+.075*R()*R()+.01*R(), kind:rule.kinds[R()*rule.kinds.length|0]}); soundOn(); if (first) { first = false; hint.className = 'gone'; } plunk(e.clientX/W, 1-e.clientY/H); });
+cv.addEventListener('pointerdown', e => { const [x, y] = spot(e); touches.set(e.pointerId, {x, y, sx:x, sy:y, lx:x, ly:y, m:null, w:.034+.085*R()*R()+.01*R(), kind:rule.kinds[R()*rule.kinds.length|0]}); soundOn(); if (first) { first = false; hint.className = 'gone'; } plunk(e.clientX/W, 1-e.clientY/H); });
 cv.addEventListener('pointermove', e => { const o = touches.get(e.pointerId); if (o) [o.x, o.y] = spot(e); });
 for (const n of ['pointerup','pointercancel','pointerleave']) cv.addEventListener(n, e => touches.delete(e.pointerId));
 const fingerDraw = (o, dt) => {
-  const k = 1-Math.exp(-dt*18); o.sx += (o.x-o.sx)*k; o.sy += (o.y-o.sy)*k; const ds = Math.max(.011, o.w*.15), x0 = o.lx, y0 = o.ly, slack = o.w*.8+.01; if (Math.hypot(o.sx-o.lx, o.sy-o.ly) < slack) return;
-  if (!o.m || o.m.count >= o.m.n) { const old = o.m; o.m = begin(o.kind, o.w, 150, 149*ds); if (!o.m) return; if (!old) { made++; o.h = Math.atan2(o.sy-o.ly, o.sx-o.lx); } point(o.m, o.lx, o.ly); }
+  const k = 1-Math.exp(-dt*18); o.sx += (o.x-o.sx)*k; o.sy += (o.y-o.sy)*k; const ds = Math.max(.0085, o.w*.10), x0 = o.lx, y0 = o.ly, slack = o.w*.8+.01; if (Math.hypot(o.sx-o.lx, o.sy-o.ly) < slack) return;
+  if (!o.m || o.m.count >= o.m.n) { const old = o.m; o.m = begin(o.kind, o.w, 150, 149*ds); if (!o.m) return; { const s0 = o.run = (o.run || 0)+(old ? 149*ds : 0), len = 149*ds; o.m.u = old ? old.u : 0; o.m.prof = f => Math.exp(-TUNE.scale*.42*(1-Math.cos((s0+f*len)/(o.w*6.5)))); } if (!old) { made++; o.h = Math.atan2(o.sy-o.ly, o.sx-o.lx); } point(o.m, o.lx, o.ly); }
   const m = o.m, from = m.first+m.count-1; let n = 0;
-  while (Math.hypot(o.sx-o.lx, o.sy-o.ly) > slack && m.count < m.n && n++ < 24) { let a = Math.atan2(o.sy-o.ly, o.sx-o.lx)-o.h; a -= Math.round(a/6.28318)*6.28318; const most = ds/(o.w*1.15); o.h += Math.max(-most, Math.min(most, a*.5)); o.lx += Math.cos(o.h)*ds; o.ly += Math.sin(o.h)*ds; point(m, o.lx, o.ly); }   // it can only turn so tight, like a loaded brush
+  while (Math.hypot(o.sx-o.lx, o.sy-o.ly) > slack && m.count < m.n && n++ < 24) { let a = Math.atan2(o.sy-o.ly, o.sx-o.lx)-o.h; a -= Math.round(a/6.28318)*6.28318; const most = ds/(m.wide*1.2); o.h += Math.max(-most, Math.min(most, a*.5)); o.lx += Math.cos(o.h)*ds; o.ly += Math.sin(o.h)*ds; point(m, o.lx, o.ly); }   // it can only turn so tight, like a loaded brush
   info[m.id*4+2] = Math.max(.1, m.head); const to = m.first+m.count-1; if (to > from) lay(from, to, Math.max(m.first, from-3));
   push(o.lx, o.ly, (o.lx-x0)*1.4*TUNE.wet, (o.ly-y0)*1.4*TUNE.wet, .09);
 };
