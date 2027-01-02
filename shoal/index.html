@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shoal</title>
+<meta name="description" content="A huge shoal of deconstructed fish: an eye, a swell and a taper. Glossy cyan and blue giants roll underneath while hundreds of small ones and a few hot pink ones pour over the top, with black between everything. Drag through them and they part and close behind you, tap and they scatter, and their eyes follow your finger. Live flocking and fluid simulation with a choir of drones.">
+<style>
+html,body{height:100%}
+body{margin:0;background:#021018 linear-gradient(#03242f,#01070d) fixed;color:#2a1466;color-scheme:dark;overflow:hidden;font:400 17px/1.4 "Avenir Next",Avenir,"Segoe UI",sans-serif}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+p{position:fixed;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;bottom:max(36px,env(safe-area-inset-bottom));margin:0;padding:10px 18px;border-radius:99px;background:#fff1cf;color:#2a1466;font-weight:600;text-align:center;pointer-events:none;transition:opacity 1.6s}
+p.gone{opacity:0}
+button{position:fixed;top:max(14px,env(safe-area-inset-top));right:14px;width:48px;height:48px;border:0;border-radius:50%;padding:0;background:#fff1cf;color:#2a1466;cursor:pointer;display:grid;place-items:center;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:3px solid #ff1e63;outline-offset:3px}
+button svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+button .on,button[aria-pressed=true] .off{display:none}button[aria-pressed=true] .on{display:inline}
+</style>
+</head>
+<body>
+<canvas id="ink" aria-label="A dense shoal of glossy blue and pink fish shapes with golden eyes, swimming together"></canvas>
+<button id="sound" type="button" aria-pressed="false" aria-label="Sound"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.500 9.500z"/><path class="on" d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11"/><path class="off" d="M16 9.500l5 5M21 9.500l-5 5"/></svg></button>
+
+
+<p id="hint">Put your finger in</p>
+
+<script>
+{
+/* ---- Things to play with ---- */
+const TUNE = {
+  giants: 15,       // huge ones rolling underneath
+  middles: 64,
+  small: 250,       // the ones that pour over the top
+  pink: .15,        // how many are hot pink
+  blind: .55,       // how many of the blue ones have no eye, just body
+  speed: 1,         // how fast they swim
+  together: 1,      // how tightly they school
+  nerve: 1,         // how badly you scare them
+  wiggle: 1,        // how much they swim with their bodies
+  breath: 5.2, chord: 5, hush: .16, chorus: 1, halo: 1, volume: .8
+};
+const cv = document.getElementById('ink'), hint = document.getElementById('hint');
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, R = Math.random;
+const gl = cv.getContext('webgl2', {alpha:false, antialias:true, powerPreference:'high-performance'});
+if (gl && 'drawingBufferColorSpace' in gl) gl.drawingBufferColorSpace = 'display-p3';
+if (!gl) hint.textContent = 'This one needs WebGL 2, which is not available in this browser.';
+else {
+const program = (vs, fs) => {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+    const n = gl.getActiveUniform(p, i).name; u[n] = gl.getUniformLocation(p, n);
+  }
+  return {p, u};
+};
+
+
+
+/* ---- A fish ----
+   Each one is a short spine of points, nose first. The GPU swells it, tapers it, wets it and gives it an eye.
+   Giants are drawn first and small ones last, each with a soft black shadow: the black does half the drawing. */
+const COUNT = TUNE.giants+TUNE.middles+TUNE.small, SEG = 32, SIDE = 128, MAX = COUNT*SEG, ROWS = Math.ceil(MAX/SIDE), pts = new Float32Array(SIDE*ROWS*4), info = new Float32Array(COUNT*4*3);
+const tex = (w, h) => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, null); for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.NEAREST); for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE); return t; };
+const ptT = tex(SIDE, ROWS), inT = tex(COUNT, 3);
+const fishP = program(`precision highp sampler2D; uniform sampler2D pt,inf; uniform vec2 scale; out vec4 v; out vec2 n; flat out vec4 a,b,c; flat out float sh;
+vec4 P(int i){ return texelFetch(pt,ivec2(i%${SIDE},i/${SIDE}),0); }
+void main(){
+  int i=gl_VertexID/8, r=gl_VertexID%8, m=i/${SEG}, k=i-m*${SEG}; vec4 p=P(i);
+  a=texelFetch(inf,ivec2(m,0),0); b=texelFetch(inf,ivec2(m,1),0); c=texelFetch(inf,ivec2(m,2),0);          // a: width, length, kind, eye   b: seeds   c: where it looks, fear
+  int lo=m*${SEG}, hi=lo+${SEG-1}; vec2 A=P(max(i-1,lo)).xy, Z=P(min(i+1,hi)).xy, e0=p.xy-A, e1=Z-p.xy, d=Z-A; float l=length(d), bend=dot(e0,e0)>1e-9&&dot(e1,e1)>1e-9?atan(e0.x*e1.y-e0.y*e1.x,dot(e0,e1))/(l*.5+1e-5):0.; d=l>1e-6?d/l:vec2(1.,0.);
+  float f=p.z, nose=min(f/.30,1.), t0=max(0.,(f-.30)/.70), w=a.x*sqrt(max(0.,1.-(1.-nose)*(1.-nose)))*pow(1.-t0*t0,1.25);
+  sh=r>5?1.:0.; float t=r>5?(r==6?-1.:1.):-1.+float(r)*.4, half_=w; n=vec2(-d.y,d.x); vec2 q=p.xy;
+  if(r>5){ float soft=.010+a.x*.50; half_+=soft; v=vec4(f,t,w/half_,1.); if(k==0) q-=d*soft*.7; if(k==${SEG-1}) q+=d*soft*.5; } else v=vec4(f,t,w,1.);
+  float out_=half_*abs(t); if(t*bend>0.) out_=min(out_,.92/abs(bend));
+  gl_Position=vec4((q+n*out_*sign(t))*scale,0.,1.); }`, `
+in vec4 v; in vec2 n; flat in vec4 a,b,c; flat in float sh; out vec4 o; uniform float T,px;
+void main(){
+  float g=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5, f=v.x, t=v.y;
+  if(sh>.5){ float k=abs(t), e=smoothstep(0.,.10,f)*(1.-smoothstep(.72,1.,f)*.8); o=vec4(.0,.012,.02,1.)*(1.-smoothstep(v.z*.55,1.,k))*.86*e; return; }
+  float w=a.x, W=max(v.z,1e-4), aa=px/w, up=normalize(n).y, l=t*up, s=b.x;                                 // l: toward the light, whichever way it turns
+  vec3 lit,mid,deep; if(a.z<.5){ lit=mix(vec3(.06,.96,.98),vec3(.14,.66,1.),s*s); mid=mix(vec3(.0,.66,.76),vec3(.02,.36,.88),s*s); deep=mix(vec3(.0,.13,.20),vec3(.01,.06,.28),s); }
+  else if(a.z<1.5){ lit=vec3(1.,.16,.66); mid=vec3(.86,.03,.48); deep=vec3(.26,.0,.14); } else { lit=vec3(1.,.20,.16); mid=vec3(.84,.03,.08); deep=vec3(.22,.0,.03); }
+  float body=l*.55+.5-.35*f; vec3 col=mix(deep,mid,smoothstep(-.10,.42,body)); col=mix(col,lit,smoothstep(.40,.86,body));
+  float belly=smoothstep(.25,.95,-l)*smoothstep(.1,.4,f); col=mix(col,deep*.35,belly*.9); col+=lit*.35*smoothstep(.80,.97,-l)*smoothstep(.15,.4,f)*(1.-smoothstep(.6,.85,f));       // dark underside, then a thin rim of bounced light
+  /* the wet highlight: a hard-edged teardrop that fades along its length */
+  vec2 h=vec2((f-(.50+.08*b.y))/(.17+.06*b.z),(t-.40*up)/(.24+.10*b.y)); h.y*=1.+.9*max(0.,h.x); float d=length(h), e=aa*3.+.02; col=mix(col,vec3(1.),(1.-smoothstep(1.-e,1.+e,d))*mix(.98,.25,smoothstep(-.9,1.,h.x)));
+  vec2 h2=vec2((f-.80)/.05,(t-.35*up)/.30); col=mix(col,vec3(1.),(1.-smoothstep(1.-e*2.,1.+e*2.,length(h2)))*.75*step(.35,b.z));
+  if(a.z>.5){ float fl=1.-smoothstep(.0,.20,f-.30-.10*abs(t)); col=mix(col,vec3(1.,.96,.97),fl*smoothstep(.16,.30,f)*(1.-.75*abs(t))*.9); }                                         // the white flash behind a pink one's eye
+  float edge=(1.-abs(t))*W/w; col=mix(vec3(.0,.012,.02),col,smoothstep(.05-aa,.05+aa+.10,edge)*smoothstep(.0,.02,f));
+  if(a.w>.0){                                                                                           // the eye never deconstructs
+    vec2 E=vec2((f-.235)*a.y,t*W)/(w*a.w); float r=length(E), q=px/(w*a.w)*1.2; vec2 I=E-c.xy*.16; float ri=length(I), rp=length(E-c.xy*.24);
+    vec3 eye=mix(vec3(1.,.995,.96),vec3(.80,.86,.84),smoothstep(.72,1.,r)); eye=mix(mix(vec3(1.,.86,.16),vec3(.93,.47,.02),smoothstep(.34,.68,ri)),eye,smoothstep(.68-q,.68+q,ri)); eye=mix(eye,vec3(.30,.10,.0),(smoothstep(.62-q,.62+q,ri)-smoothstep(.68-q,.68+q,ri))*.8);
+    float pr=.36+.10*c.z; eye=mix(vec3(.01,.015,.02),eye,smoothstep(pr-q-.02,pr+q,rp)); vec2 glint=E-c.xy*.24-vec2(.05,.13*up+.02); eye=mix(eye,vec3(.80,.90,.88),(1.-smoothstep(.02,.20,length(glint)))*.85);
+    col=mix(col,vec3(.0,.01,.02),(1.-smoothstep(1.02,1.22,r))*.85); col=mix(eye,col,smoothstep(1.-q,1.+q,r)); }
+  o=vec4(col+g*.03,1.); }`);
+const fieldP = program(`out vec2 uv; void main(){ vec2 p=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.; uv=p*.5+.5; gl_Position=vec4(p,0.,1.); }`, `in vec2 uv; out vec4 o; uniform float T;
+void main(){ float g=fract(sin(dot(gl_FragCoord.xy,vec2(12.9898,78.233)))*43758.5453)-.5; vec3 c=mix(vec3(.0,.02,.04),vec3(.0,.20,.27),smoothstep(.1,1.1,uv.y+.06*sin(uv.x*5.+T*.3))); o=vec4(c+g/110.,1.); }`);
+const idx = gl.createBuffer(), none = gl.createVertexArray(); gl.bindVertexArray(none); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idx); let nIdx = 0; {
+  const e = new Uint32Array(COUNT*(SEG-1)*36); for (let m = 0; m < COUNT; m++) { const i0 = m*SEG; for (let i = i0; i < i0+SEG-1; i++) { const a = i*8, b = a+8; e.set([a+6,a+7,b+6, b+6,a+7,b+7], nIdx); nIdx += 6; } for (let i = i0; i < i0+SEG-1; i++) for (let r = 0; r < 5; r++) { const a = i*8+r, b = a+8; e.set([a,a+1,b, b,a+1,b+1], nIdx); nIdx += 6; } }
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, e, gl.STATIC_DRAW); }
+
+let W = 0, H = 0, unit = 1, quality = 1, T = 0, res = 1, heat = 0;
+const resize = () => { if (!innerWidth || !innerHeight) return; W = innerWidth; H = innerHeight; res = Math.min(devicePixelRatio || 1, 2)*quality; cv.width = W*res; cv.height = H*res; unit = Math.sqrt(W*H)*.70; };
+addEventListener('resize', resize); resize();
+
+/* ---- The water ---- a small real fluid, 40 x 40. Tails stir it, your finger stirs it, and it carries everybody */
+const rule = {wet:1};
+const G = 40, SPAN = 1.25, C = (G+2)*(G+2), fu = new Float32Array(C), fv = new Float32Array(C), gu = new Float32Array(C), gv = new Float32Array(C), pr = new Float32Array(C), dv = new Float32Array(C), at = (i, j) => i+j*(G+2), cell = 2*SPAN/G;
+const push = (x, y, u, v, r) => { const ci = (x+SPAN)/cell+.5, cj = (y+SPAN)/cell+.5, k = Math.ceil(r*2.2/cell); for (let j = Math.max(1, Math.floor(cj-k)); j <= Math.min(G, cj+k); j++) for (let i = Math.max(1, Math.floor(ci-k)); i <= Math.min(G, ci+k); i++) { const dx = (i-ci)*cell, dy = (j-cj)*cell, e = Math.exp(-(dx*dx+dy*dy)/(r*r)); fu[at(i, j)] += u*e; fv[at(i, j)] += v*e; } };
+const sample = (F, x, y) => { let a = (x+SPAN)/cell+.5, b = (y+SPAN)/cell+.5; a = a < .5 ? .5 : a > G+.5 ? G+.5 : a; b = b < .5 ? .5 : b > G+.5 ? G+.5 : b; const i = a|0, j = b|0, s = a-i, t = b-j, k = at(i, j); return (F[k]*(1-s)+F[k+1]*s)*(1-t)+(F[k+G+2]*(1-s)+F[k+G+3]*s)*t; };
+const flow = (dt, wet) => {
+  const t = T*.5; for (let j = 1; j <= G; j++) for (let i = 1; i <= G; i++) { const x = (i-.5)*cell-SPAN, y = (j-.5)*cell-SPAN, k = at(i, j); fu[k] += .10*wet*dt*Math.sin(y*6.1+t+1.7*Math.sin(x*3-t*.7)); fv[k] += .10*wet*dt*Math.sin(x*5.7-t*1.1+1.7*Math.sin(y*3.3+t*.6)); }
+  const drag = Math.exp(-dt*1.5);
+  for (let j = 1; j <= G; j++) for (let i = 1; i <= G; i++) { const k = at(i, j), x = (i-.5)*cell-SPAN-fu[k]*dt, y = (j-.5)*cell-SPAN-fv[k]*dt; gu[k] = sample(fu, x, y)*drag; gv[k] = sample(fv, x, y)*drag; }
+  for (let j = 1; j <= G; j++) for (let i = 1; i <= G; i++) { const k = at(i, j); dv[k] = (gu[k+1]-gu[k-1]+gv[k+G+2]-gv[k-G-2])*.5; }
+  for (let n = 0; n < 14; n++) for (let j = 1; j <= G; j++) for (let i = 1; i <= G; i++) { const k = at(i, j); pr[k] = (pr[k-1]+pr[k+1]+pr[k-G-2]+pr[k+G+2]-dv[k])*.25; }
+  for (let j = 1; j <= G; j++) for (let i = 1; i <= G; i++) { const k = at(i, j); fu[k] = gu[k]-.5*(pr[k+1]-pr[k-1]); fv[k] = gv[k]-.5*(pr[k+G+2]-pr[k-G-2]); }
+};
+
+/* ---- The shoal ---- each fish watches its neighbours: don't bump, go the same way, don't get left behind */
+const fish = Array.from({length:COUNT}, (_, j) => {
+  const big = j < TUNE.giants, mid = !big && j < TUNE.giants+TUNE.middles, q = mid ? (j-TUNE.giants)/TUNE.middles : (j-TUNE.giants-TUNE.middles)/TUNE.small;
+  const w = big ? .17-.07*j/TUNE.giants : mid ? .075-.040*q+.012*R() : .030-.017*q+.004*R(), pink = !big && R() < TUNE.pink, kind = pink ? (R() < .3 ? 2 : 1) : 0, eye = pink || R() > (big ? .75 : TUNE.blind) ? (big ? .46 : .60+.10*R()) : 0;
+  const a = {j, w, len:w*(5.2+1.4*R()), kind, eye, big, x:(R()-.5)*W/unit*1.2, y:(R()-.5)*H/unit*1.2, h:R()*6.28, v:0, cruise:(big ? .085 : mid ? .17 : .25)*(.8+.4*R()), fear:0, p:R()*6.28, beat:R()*6.28, school:big ? 3 : mid ? 2 : j%2, sx:new Float32Array(SEG), sy:new Float32Array(SEG)};
+  for (let i = 0; i < SEG; i++) { a.sx[i] = a.x-Math.cos(a.h)*a.len*i/SEG; a.sy[i] = a.y-Math.sin(a.h)*a.len*i/SEG; }
+  info.set([w, a.len, kind, eye], j*4); info.set([R(), R(), R(), R()], (COUNT+j)*4); return a; });
+const FR = Float32Array.from({length:SEG}, (_, i) => Math.pow(i/(SEG-1), 1.35));
+const touches = new Map(); let first = true; const gaze = {x:0, y:0, on:0};
+const swim = dt => {
+  const g = calm ? .4 : 1, bx = W/unit/2, by = H/unit/2, me = [];
+  for (let s = 0; s < 4; s++) me[s] = [bx*.55*Math.sin(T*(.21+.05*s)*g+s*2.1), by*.60*Math.sin(T*(.17+.04*s)*g+s*1.3+1)];            // each school circles a spot that wanders
+  for (const a of fish) {
+    let sx = 0, sy = 0, ax = 0, ay = 0, cx = 0, cy = 0, n = 0; const see = a.w*3+.10;
+    for (const b of fish) { if (a === b || b.school !== a.school) continue; const dx = b.x-a.x, dy = b.y-a.y, d2 = dx*dx+dy*dy; if (d2 > see*see) continue; const d = Math.sqrt(d2)+1e-4, room = (a.w+b.w)*1.5; if (d < room) { sx -= dx/d*(1-d/room); sy -= dy/d*(1-d/room); } ax += Math.cos(b.h); ay += Math.sin(b.h); cx += dx; cy += dy; n++; if (b.fear > a.fear+.25) a.fear += (b.fear-a.fear)*.10; }
+    const c = me[a.school], ox = a.x-c[0], oy = a.y-c[1], d = Math.hypot(ox, oy) || 1, ring = a.big ? .45 : a.school === 2 ? .34 : .26, spin = a.school%2 ? 1 : -1, pull = Math.max(-1, Math.min(1.6, (d-ring)*2.6));
+    let wx = Math.cos(a.h)*.5-oy/d*spin*.75-ox/d*pull, wy = Math.sin(a.h)*.5+ox/d*spin*.75-oy/d*pull;
+    if (n) { const k = TUNE.together; wx += (ax/n)*.9*k+(cx/n)/see*.5*k+sx*1.7; wy += (ay/n)*.9*k+(cy/n)/see*.5*k+sy*1.7; }
+    wx += .35*Math.sin(T*.9+a.p); wy += .35*Math.cos(T*.7+a.p*2);
+    if (Math.abs(a.x) > bx+.15) wx -= Math.sign(a.x)*1.6; if (Math.abs(a.y) > by+.15) wy -= Math.sign(a.y)*1.6;
+    for (const f of touches.values()) { const ex = a.x-f.x, ey = a.y-f.y, r = Math.hypot(ex, ey)+1e-4, reach = .30+a.w; if (r < reach) { const q = (1-r/reach)*TUNE.nerve; wx += ex/r*q*6; wy += ey/r*q*6; a.fear = Math.max(a.fear, Math.min(1, q*1.6)); } }
+    if (shock > .01) { const ex = a.x-shx, ey = a.y-shy, r = Math.hypot(ex, ey)+1e-4, q = Math.exp(-r*r*5)*shock*TUNE.nerve; wx += ex/r*q*6; wy += ey/r*q*6; a.fear = Math.max(a.fear, Math.min(1, q)); }
+    let turn = Math.atan2(wy, wx)-a.h; turn -= Math.round(turn/6.28318)*6.28318; const agile = Math.min(9, .30/a.w+1.2)*(1+a.fear); turn = Math.max(-agile, Math.min(agile, turn*3.2)); a.h += turn*dt*g;
+    const go = a.cruise*TUNE.speed*g*(1+(a.big ? .9 : 2.6)*a.fear)*(1+.12*Math.sin(a.beat)); a.v += (go-a.v)*Math.min(1, dt*(a.fear > .3 ? 7 : 2)); a.fear *= Math.exp(-dt*.9);
+    const u = sample(fu, a.x, a.y), v = sample(fv, a.x, a.y); a.x += (Math.cos(a.h)*a.v+u*.55)*dt; a.y += (Math.sin(a.h)*a.v+v*.55)*dt; a.beat += dt*(2.5+a.v*26*Math.sqrt(.03/a.w))*g;
+    /* the spine trails after the nose, drifts in the water, and the swim runs down it */
+    a.sx[0] = a.x; a.sy[0] = a.y; const long = a.len*(1+.22*Math.min(1, a.v/a.cruise-1 > 0 ? (a.v/a.cruise-1)*.5 : 0));
+    for (let i = 1; i < SEG; i++) { const X = a.sx[i]+sample(fu, a.sx[i], a.sy[i])*dt*.6, Y = a.sy[i]+sample(fv, a.sx[i], a.sy[i])*dt*.6; let px = X-a.sx[i-1], py = Y-a.sy[i-1];
+      if (i > 1) { const qx = a.sx[i-1]-a.sx[i-2], qy = a.sy[i-1]-a.sy[i-2], ql = Math.hypot(qx, qy) || 1, pl = Math.hypot(px, py) || 1; px = px/pl+qx/ql*.55; py = py/pl+qy/ql*.55; } else { px = px/(Math.hypot(px, py) || 1)-Math.cos(a.h)*.6; py = py/(Math.hypot(px, py) || 1)-Math.sin(a.h)*.6; }
+      const l = Math.hypot(px, py) || 1, gap = (FR[i]-FR[i-1])*long; a.sx[i] = a.sx[i-1]+px/l*gap; a.sy[i] = a.sy[i-1]+py/l*gap; }
+    const o = a.j*SEG; let nx = -Math.sin(a.h), ny = Math.cos(a.h);
+    for (let i = 0; i < SEG; i++) { if (i) { const dx = a.sx[i-1]-a.sx[i], dy = a.sy[i-1]-a.sy[i], l = Math.hypot(dx, dy) || 1; nx = -dy/l; ny = dx/l; } const f = FR[i], s = a.w*TUNE.wiggle*(.10+.95*f*f)*Math.sin(a.beat-f*4.6)*(a.big ? .75 : 1); pts[(o+i)*4] = a.sx[i]+nx*s; pts[(o+i)*4+1] = a.sy[i]+ny*s; pts[(o+i)*4+2] = f; }
+    info[a.j*4+1] = long;
+    /* the eye: it watches you if you are there, and otherwise wherever it is going */
+    const ex = gaze.x-a.x, ey = gaze.y-a.y, r = Math.hypot(ex, ey) || 1, k = gaze.on, lx = k*ex/r+(1-k)*Math.cos(a.h+.5*Math.sin(T*.8+a.p*3)), ly = k*ey/r+(1-k)*Math.sin(a.h+.5*Math.sin(T*.8+a.p*3)), ca = Math.cos(a.h), sa = Math.sin(a.h), q = (COUNT*2+a.j)*4;
+    info[q] = -(lx*ca+ly*sa); info[q+1] = lx*sa-ly*ca; info[q+2] += (a.fear-info[q+2])*Math.min(1, dt*8);
+    if (!(a.j%3) && !a.big) push(a.x, a.y, Math.cos(a.h)*a.v*dt*.9, Math.sin(a.h)*a.v*dt*.9, .05+a.w); else if (a.big) push(a.sx[SEG-5], a.sy[SEG-5], nx*Math.cos(a.beat-4)*.10*dt, ny*Math.cos(a.beat-4)*.10*dt, a.w);
+  }
+};
+let shock = 0, shx = 0, shy = 0;
+const spot = e => [(e.clientX-W/2)/unit, (H/2-e.clientY)/unit];
+cv.addEventListener('pointerdown', e => { const [x, y] = spot(e); touches.set(e.pointerId, {x, y, px:x, py:y}); shock = 1; shx = x; shy = y; heat = Math.min(1, heat+.5); soundOn(); if (first) { first = false; hint.className = 'gone'; } plunk(e.clientX/W, 1-e.clientY/H); });
+cv.addEventListener('pointermove', e => { const o = touches.get(e.pointerId); if (o) [o.x, o.y] = spot(e); });
+for (const n of ['pointerup','pointercancel','pointerleave']) cv.addEventListener(n, e => touches.delete(e.pointerId));
+
+/* ---- Sound: a choir of drones that gets excited when they do ---- */
+let snd = null, wanted = false, muted = false;
+const button = document.getElementById('sound');
+/* semitones above a low D. the bottom stays put and the top moves by small steps, like singers do */
+const CHORDS = [[0,7,12,19,24,28,31,36], [0,7,12,21,24,29,33,38], [0,7,12,19,26,28,33,35], [0,7,12,21,26,28,31,40]];
+/* pure tuning, not piano tuning: every note is a whole-number ratio of the low D, so the harmonics lock together */
+const PURE = [1, 16/15, 9/8, 6/5, 5/4, 4/3, 45/32, 3/2, 8/5, 5/3, 9/5, 15/8], LOW = 73.42;
+const pitch = n => LOW*PURE[n%12]*Math.pow(2, Math.floor(n/12));
+const OVER = [8, 9, 10, 12, 15, 16, 18, 20, 24, 30];        // which harmonics of the low D glow
+const makeSound = () => {
+  const ac = new (window.AudioContext || window.webkitAudioContext)({latencyHint:'playback'}), now = ac.currentTime;
+  const G_ = v => { const g = ac.createGain(); g.gain.value = v; return g; }, F_ = (type, f, q = .7) => { const b = ac.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
+  const P_ = v => { if (!ac.createStereoPanner) return G_(1); const p = ac.createStereoPanner(); p.pan.value = v; return p; };
+  const master = G_(0), limit = ac.createDynamicsCompressor(); limit.threshold.value = -12; limit.knee.value = 12; limit.ratio.value = 5; limit.attack.value = .02; limit.release.value = .4;
+  const out = G_(.8); master.connect(out); out.connect(limit); limit.connect(ac.destination);
+  /* the mouth: everyone sings through the same four resonances */
+  const throat = G_(1.15), mouth = [[330,5,1],[800,7,.5],[2600,9,.10],[3500,9,.05]].map(([f, q, v]) => { const b = F_('bandpass', f, q), g = G_(v); throat.connect(b); b.connect(g); return {b, g}; });
+  const chest = F_('lowpass', 420, .5), body = G_(.30), choir = G_(.8); throat.connect(chest); chest.connect(body); body.connect(choir); for (const m of mouth) m.g.connect(choir);
+  /* the room: eight seconds of stone */
+  const len = ac.sampleRate*8|0, ir = ac.createBuffer(2, len, ac.sampleRate);
+  for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); let lp = 0;
+    for (let i = 0; i < len; i++) { const u = i/len; lp += ((R()*2-1)-lp)*(.60-.48*u); d[i] = lp*Math.min(1, i/(ac.sampleRate*.04))*Math.exp(-u*6.5); } }
+  const room = ac.createConvolver(); room.buffer = ir; const wet = G_(1.05), dry = G_(.30); room.connect(wet); wet.connect(master); choir.connect(dry); dry.connect(master);
+  /* space chorus: six slowly drifting copies, three to each side. when a left one bends sharp its partner on the right bends flat */
+  const wide = G_(.40*TUNE.chorus), pre = F_('highpass', 130, .5); choir.connect(pre);
+  [[.013,.0032,.11],[.021,.0044,.17],[.031,.0026,.43]].forEach(([mid, deep, rate], i) => {
+    const lfo = ac.createOscillator(); lfo.frequency.value = rate;
+    for (const side of [-1, 1]) { const d = ac.createDelay(.1), g = G_(deep*side), p = P_(side*(1-i*.12)); d.delayTime.value = mid+(side > 0 ? .0037 : 0); lfo.connect(g); g.connect(d.delayTime); pre.connect(d); d.connect(p); p.connect(wide); }
+    lfo.start(now+i*.9);
+  });
+  wide.connect(master);
+  /* long echoes that cross from side to side and get darker as they go */
+  const el = ac.createDelay(2), er = ac.createDelay(2), dl = F_('lowpass', 1900, .4), dr = F_('lowpass', 1500, .4), fl = G_(.52), fr = G_(.52), pl = P_(-.85), pr = P_(.85), tail = G_(.26);
+  el.delayTime.value = TUNE.breath/8; er.delayTime.value = TUNE.breath/6; const intoEcho = G_(.55); wide.connect(intoEcho); intoEcho.connect(el); el.connect(dl); dl.connect(fl); fl.connect(er); er.connect(dr); dr.connect(fr); fr.connect(el); dl.connect(pl); dr.connect(pr); pl.connect(tail); pr.connect(tail); tail.connect(master); tail.connect(room);
+  const toRoom = G_(.55); choir.connect(toRoom); wide.connect(room); toRoom.connect(room);
+  /* the halo: each overtone is two pure tones, one per ear, a hair apart, so it turns slowly in your head */
+  const halo = G_(TUNE.halo), glow = OVER.map((h, i) => { const g = G_(0); g.connect(halo);
+    for (const side of [-1, 1]) { const o = ac.createOscillator(), p = P_(side*.8); o.frequency.value = LOW*h+side*(.12+.05*i); o.connect(p); p.connect(g); o.start(); } return g; });
+  halo.connect(room); const near = G_(.35); halo.connect(near); near.connect(master); const ripple = G_(.4); halo.connect(ripple); ripple.connect(el);
+  /* each voice is three singers, never quite in tune with each other, each with their own vibrato */
+  const voices = CHORDS[0].map((n, j) => {
+    const out = G_(0), pan = P_((j%2 ? 1 : -1)*(j < 2 ? .1 : .2+j*.07)), who = []; out.connect(pan); pan.connect(throat);
+    for (let i = 0; i < 3; i++) {
+      const o = ac.createOscillator(), g = G_(.33), wob = ac.createOscillator(), deep = G_(j < 2 ? 4 : 7+R()*7); o.type = 'sawtooth'; o.frequency.value = pitch(n); o.detune.value = (i-1)*8+(R()-.5)*5;
+      wob.frequency.value = 4.3+R()*1.3; wob.connect(deep); deep.connect(o.detune); o.connect(g); g.connect(out); o.start(); wob.start(now+R()*.3); who.push(o);
+    }
+    return {out, who};
+  });
+  return {ac, master, throat, mouth, voices, glow, G_, F_, P_, t0:now+.1, chord:0, hand:0, next:0};
+};
+/* one swell: up slowly, down slowly, never quite to nothing */
+const swellAt = b => .5-.5*Math.cos(b*6.2832);
+/* a tap adds a singer, higher up the screen is higher up the choir */
+const plunk = (x, y) => {
+  if (!snd || muted) return; const {ac, throat, G_, P_} = snd, at = ac.currentTime+.02, g = G_(0), p = P_((x*2-1)*.7), n = CHORDS[snd.chord][Math.max(2, Math.min(7, 2+y*6|0))]+(y > .5 ? 12 : 0);
+  g.gain.setTargetAtTime(.20, at, .14); g.gain.setTargetAtTime(0, at+.7, .9); g.connect(p); p.connect(throat);
+  for (const c of [-7, 6]) { const o = ac.createOscillator(); o.type = 'sawtooth'; o.frequency.value = pitch(n); o.detune.setValueAtTime(c-45, at); o.detune.setTargetAtTime(c, at, .09); o.connect(g); o.start(at); o.stop(at+6); }
+};
+
+
+
+const play = () => {
+  if (!snd || snd.ac.state !== 'running') return; const t = snd.ac.currentTime; snd.hand += ((touches.size ? 1 : 0)-snd.hand)*.04;
+  if (t < snd.next) return; snd.next = t+.05;
+  const b = T/TUNE.breath, full = .45+.55*heat, set = Math.floor(b/TUNE.chord)%CHORDS.length;
+  if (set !== snd.chord) { snd.chord = set; snd.voices.forEach((v, j) => v.who.forEach((o, i) => o.frequency.setTargetAtTime(pitch(CHORDS[set][j]), t+j*.12+i*.07, .16))); }
+  snd.voices.forEach((v, j) => { const k = (j < 5 ? TUNE.hush : 0)+.62*Math.max(0, Math.min(1, full*8.5-j)), tilt = [.75,.8,1,.9,.8,.62,.52,.40][j]; v.out.gain.setTargetAtTime(k*tilt*(.4+.6*swellAt(b-j*.035)), t, .4); });
+  const c1 = 4.5-4.5*Math.cos(b*.62+heat), c2 = 4.5+4.5*Math.sin(b*.391+1), lit = (.25+.75*full)*.8*(.45+.55*swellAt(b-.3));
+  snd.glow.forEach((g, i) => g.gain.setTargetAtTime(.17*lit*Math.pow(8/OVER[i], .55)*(Math.exp(-(i-c1)*(i-c1)*.9)+.7*Math.exp(-(i-c2)*(i-c2)*.9)), t, .22));
+  const ah = Math.min(1, full*.6+snd.hand*.3+.12*swellAt(b));
+  [[330,800],[800,1220],[2600,2900],[3500,3600]].forEach(([lo, hi], i) => { snd.mouth[i].b.frequency.setTargetAtTime(lo+(hi-lo)*ah, t, .25); snd.mouth[i].g.gain.setTargetAtTime([1,.5+.25*ah,.10+.26*ah,.05+.15*ah][i], t, .25); });
+};
+const soundOn = () => {
+  if (muted) return;
+  try { if (!snd) snd = makeSound(); } catch (e) { return; }
+  if (snd.ac.state !== 'running') snd.ac.resume().catch(() => {});
+  if (!wanted) { wanted = true; snd.master.gain.setTargetAtTime(TUNE.volume, snd.ac.currentTime+.05, 1.1); button.setAttribute('aria-pressed', 'true'); }
+};
+button.addEventListener('click', () => {
+  if (wanted) { muted = true; wanted = false; snd.master.gain.setTargetAtTime(0, snd.ac.currentTime, .15); button.setAttribute('aria-pressed', 'false'); }
+  else { muted = false; soundOn(); }
+});
+
+
+
+const step = dt => {
+  T += dt; heat *= Math.exp(-dt*.45); shock *= Math.exp(-dt*3.5); gaze.on += ((touches.size ? 1 : 0)-gaze.on)*Math.min(1, dt*(touches.size ? 9 : .8));
+  for (const o of touches.values()) { push(o.x, o.y, (o.x-o.px)*1.6, (o.y-o.py)*1.6, .10); heat = Math.min(1, heat+Math.hypot(o.x-o.px, o.y-o.py)*.5); o.px = o.x; o.py = o.y; gaze.x = o.x; gaze.y = o.y; }
+  flow(dt, 1); swim(dt);
+};
+for (let k = 0; k < 260; k++) step(1/30);                                       // already a shoal when you arrive
+let last = 0, slow = 0, wait = 3;
+const frame = now => {
+  requestAnimationFrame(frame); if (!W) return resize();
+  const raw = Math.min(.1, (now-last)/1000 || .016), dt = Math.min(raw, .033); last = now;
+  slow = slow*.97+raw*.03; wait -= raw; if (wait < 0 && slow > .025 && quality > .5) { quality *= .82; wait = 2.5; slow = .016; resize(); }
+  step(dt); play();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height); gl.bindVertexArray(none); gl.useProgram(fieldP.p); gl.uniform1f(fieldP.u.T, T); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, ptT); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SIDE, ROWS, gl.RGBA, gl.FLOAT, pts); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, inT); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, COUNT, 3, gl.RGBA, gl.FLOAT, info);
+  gl.useProgram(fishP.p); gl.uniform1i(fishP.u.pt, 0); gl.uniform1i(fishP.u.inf, 1); gl.uniform2f(fishP.u.scale, 2*unit/W, 2*unit/H); gl.uniform1f(fishP.u.px, 1/(unit*res)); gl.uniform1f(fishP.u.T, T);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.drawElements(gl.TRIANGLES, nIdx, gl.UNSIGNED_INT, 0); gl.disable(gl.BLEND);
+};
+requestAnimationFrame(frame);
+cv.addEventListener('webglcontextlost', () => setTimeout(() => location.reload(), 300));
+}
+}
+</script>
+</body>
+</html>
