@@ -22,6 +22,7 @@ Each piece is a single self-contained HTML file in its own folder, with no build
 | <img src="previews/ribbon-blob.jpg" width="120" alt="Ribbon blob"> | **[Ribbon blob](https://johnmillsspecial.github.io/Ink/ribbon-blob/)** | A living clump of ribbons, huge and tiny, boiling in one place. |
 | <img src="previews/ribbon-knot.jpg" width="120" alt="Ribbon knot"> | **[Ribbon knot](https://johnmillsspecial.github.io/Ink/ribbon-knot/)** | Striped ribbons crawling over each other in a pile that never ends. |
 | <img src="previews/marks.jpg" width="120" alt="Marks"> | **[Marks](https://johnmillsspecial.github.io/Ink/marks/)** | A drawing that piles up marks until it becomes one. Draw on it. |
+| <img src="previews/marks-by-hand.jpg" width="120" alt="Marks by hand"> | **[Marks by hand](https://johnmillsspecial.github.io/Ink/marks-by-hand/)** | An empty field to draw on. Hold to fatten the brush, then pull. |
 | <img src="previews/shoal.jpg" width="120" alt="Shoal"> | **[Shoal](https://johnmillsspecial.github.io/Ink/shoal/)** | Hundreds of deconstructed fish, pouring over each other. They see you. |
 
 Made by John Mills, directing Claude Code.
