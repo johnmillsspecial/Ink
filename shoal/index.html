@@ -7,6 +7,8 @@
 <meta name="description" content="A huge shoal of deconstructed fish: an eye, a swell and a taper. Glossy cyan and blue giants roll underneath while hundreds of small ones and a few hot pink ones pour over the top, with black between everything. Drag through them and they part and close behind you, tap and they scatter, and their eyes follow your finger. Live flocking and fluid simulation with a choir of drones.">
 <style>
 html,body{height:100%}
+body,canvas,p,button{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+canvas{-webkit-tap-highlight-color:transparent}
 body{margin:0;background:#021018 linear-gradient(#03242f,#01070d) fixed;color:#2a1466;color-scheme:dark;overflow:hidden;font:400 17px/1.4 "Avenir Next",Avenir,"Segoe UI",sans-serif}
 canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 p{position:fixed;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;bottom:max(36px,env(safe-area-inset-bottom));margin:0;padding:10px 18px;border-radius:99px;background:#fff1cf;color:#2a1466;font-weight:600;text-align:center;pointer-events:none;transition:opacity 1.6s}
@@ -167,6 +169,9 @@ const swim = dt => {
 let shock = 0, shx = 0, shy = 0;
 const spot = e => [(e.clientX-W/2)/unit, (H/2-e.clientY)/unit];
 cv.addEventListener('pointerdown', e => { const [x, y] = spot(e); touches.set(e.pointerId, {x, y, px:x, py:y}); shock = 1; shx = x; shy = y; heat = Math.min(1, heat+.5); soundOn(); if (first) { first = false; hint.className = 'gone'; } plunk(e.clientX/W, 1-e.clientY/H); });
+/* phones start a text selection or magnifier on a long press: the piece refuses it */
+cv.addEventListener('touchstart', e => e.preventDefault(), {passive:false});
+for (const n of ['contextmenu','selectstart','dragstart']) document.addEventListener(n, e => e.preventDefault());
 cv.addEventListener('pointermove', e => { const o = touches.get(e.pointerId); if (o) [o.x, o.y] = spot(e); });
 for (const n of ['pointerup','pointercancel','pointerleave']) cv.addEventListener(n, e => touches.delete(e.pointerId));
 
