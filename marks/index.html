@@ -7,6 +7,8 @@
 <meta name="description" content="A drawing that draws itself. An empty field, then one mark, then another, until the pile becomes an object. The marks are wet and push each other around like ink. When a drawing is finished it shrinks down and becomes a mark in the next one, with a new material and new rules, forever. Draw on it with your finger. Live generative drawing, fluid simulation, op art, choir of drones.">
 <style>
 html,body{height:100%}
+body,canvas,p,button{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+canvas{-webkit-tap-highlight-color:transparent}
 body{margin:0;background:#f0210f linear-gradient(#fa2114,#a80333) fixed;color:#2a1466;color-scheme:dark;overflow:hidden;font:400 17px/1.4 "Avenir Next",Avenir,"Segoe UI",sans-serif}
 canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
 p{position:fixed;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;bottom:max(36px,env(safe-area-inset-bottom));margin:0;padding:10px 18px;border-radius:99px;background:#fff1cf;color:#2a1466;font-weight:600;text-align:center;pointer-events:none;transition:opacity 1.6s}
@@ -224,6 +226,9 @@ const finish = () => {
 const touches = new Map(); let first = true;
 const spot = e => [(e.clientX-W/2)/unit, (H/2-e.clientY)/unit];
 cv.addEventListener('pointerdown', e => { const [x, y] = spot(e); touches.set(e.pointerId, {x, y, sx:x, sy:y, lx:x, ly:y, m:null, w:.034+.085*R()*R()+.01*R(), kind:rule.kinds[R()*rule.kinds.length|0]}); soundOn(); if (first) { first = false; hint.className = 'gone'; } plunk(e.clientX/W, 1-e.clientY/H); });
+/* phones start a text selection or magnifier on a long press: the piece refuses it */
+cv.addEventListener('touchstart', e => e.preventDefault(), {passive:false});
+for (const n of ['contextmenu','selectstart','dragstart']) document.addEventListener(n, e => e.preventDefault());
 cv.addEventListener('pointermove', e => { const o = touches.get(e.pointerId); if (o) [o.x, o.y] = spot(e); });
 for (const n of ['pointerup','pointercancel','pointerleave']) cv.addEventListener(n, e => touches.delete(e.pointerId));
 const fingerDraw = (o, dt) => {

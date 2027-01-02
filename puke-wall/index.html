@@ -7,6 +7,8 @@
 <meta name="description" content="A full-screen op art light show. A mirrored inkblot in flat black and white stripes on a fluorescent pink to red-orange gradient swells and sinks with a choir of drones. The more of the screen the ink covers, the more voices sing. No flashing. Tap to start the choir and drop ink, hold to open the voices, drag to stir. Live fluid simulation, drone, choir, psychedelic, Rorschach.">
 <style>
 html,body{height:100%}
+body,canvas,p,button{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+canvas{-webkit-tap-highlight-color:transparent}
 body{margin:0;background:#ff3800 linear-gradient(#ff0096,#ff3800) fixed;background:color(display-p3 1 .22 0) linear-gradient(color(display-p3 1 0 .58),color(display-p3 1 .22 0)) fixed;color:#fff;color-scheme:dark;overflow:hidden;font:400 17px/1.4 "Avenir Next",Avenir,"Segoe UI",sans-serif}
 canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
 p{position:fixed;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);box-sizing:border-box;bottom:max(36px,env(safe-area-inset-bottom));margin:0;padding:10px 18px;border-radius:99px;background:#000;color:#fff;font-weight:600;text-align:center;pointer-events:none;transition:opacity 1.6s}
@@ -469,6 +471,9 @@ const spot = e => {
 const ring = (x, y, k) => { rings.push({x, y, r:0, k}); if (rings.length > 6) rings.shift(); };
 cv.addEventListener('pointerdown', e => { spot(e); ring(e.clientX, Y(e), 1);
   const U = Math.sqrt(W*H); soundOn(); held.set(e.pointerId, pour((e.clientX-W/2)/U, (Y(e)-H/2)/U, .35, .45, .024, dye => plunk(e.clientX/W, Y(e)/H, dye))); });
+/* phones start a text selection or magnifier on a long press: the piece refuses it */
+cv.addEventListener('touchstart', e => e.preventDefault(), {passive:false});
+for (const n of ['contextmenu','selectstart','dragstart']) document.addEventListener(n, e => e.preventDefault());
 cv.addEventListener('pointermove', e => { if (touches.has(e.pointerId) || e.movementX || e.movementY) spot(e); });
 for (const n of ['pointerup','pointercancel','pointerleave'])
   cv.addEventListener(n, e => { held.delete(e.pointerId); if (n !== 'pointerup' || e.pointerType !== 'mouse') touches.delete(e.pointerId); });
